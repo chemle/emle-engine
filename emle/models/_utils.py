@@ -362,3 +362,103 @@ def _apply_cutoff(
         )
 
     return xyz_qm, xyz_mm, charges_mm
+
+
+def preprocess(
+    atomic_numbers: _torch.Tensor,
+    charges_mm: _torch.Tensor,
+    xyz_qm: _torch.Tensor,
+    xyz_mm: _torch.Tensor,
+    cell: Optional[_torch.Tensor],
+    cutoff: float,
+    switch_width: float = 0.2,
+    use_switching_function: bool = True,
+) -> Tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor]:
+    """
+    Pre-process the coordinates and charges, as done by the EMLE models
+    when called with 'preprocess=True'.
+
+    This makes the QM region whole, re-images the MM atoms to their minimum
+    image position with respect to the QM region centre (both skipped if
+    'cell' is None), zeroes the charges of MM atoms further than 'cutoff'
+    from the nearest QM atom and, optionally, scales the remaining charges
+    with a switching function. All QM atoms passed in, including any link
+    atoms, are used for the centre and the cutoff. The result can be passed
+    to any EMLE model called with 'preprocess=False' and
+    'use_switching_function=False'. This function can be captured in a CUDA
+    graph.
+
+    Parameters
+    ----------
+
+    atomic_numbers: torch.Tensor (N_QM_ATOMS,) or (BATCH, N_QM_ATOMS)
+        Atomic numbers of the QM atoms. Padding atoms are indicated using
+        a value of zero or less.
+
+    charges_mm: torch.Tensor (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+        MM point charges in atomic units.
+
+    xyz_qm: torch.Tensor (N_QM_ATOMS, 3) or (BATCH, N_QM_ATOMS, 3)
+        Positions of the QM atoms in Angstrom.
+
+    xyz_mm: torch.Tensor (N_MM_ATOMS, 3) or (BATCH, N_MM_ATOMS, 3)
+        Positions of the MM atoms in Angstrom.
+
+    cell: Optional[torch.Tensor] (3, 3) or (BATCH, 3, 3)
+        The simulation cell vectors in Angstrom, or None for non-periodic
+        systems.
+
+    cutoff: float
+        The QM/MM cutoff distance in Angstrom.
+
+    switch_width: float
+        The fraction of 'cutoff' over which the switching function is
+        applied, i.e. the switching region is [(1 - switch_width) * cutoff,
+        cutoff].
+
+    use_switching_function: bool
+        Whether to scale the MM charges using the switching function.
+
+    Returns
+    -------
+
+    xyz_qm: torch.Tensor (N_QM_ATOMS, 3) or (BATCH, N_QM_ATOMS, 3)
+        The unwrapped positions of the QM atoms.
+
+    xyz_mm: torch.Tensor (N_MM_ATOMS, 3) or (BATCH, N_MM_ATOMS, 3)
+        The re-imaged positions of the MM atoms.
+
+    charges_mm: torch.Tensor (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+        The MM charges, zeroed beyond the cutoff and optionally scaled by
+        the switching function.
+    """
+    if cutoff <= 0.0:
+        raise ValueError("'cutoff' must be greater than zero")
+    if not 0.0 < switch_width <= 1.0:
+        raise ValueError("'switch_width' must be in the range (0, 1]")
+
+    is_batched = atomic_numbers.ndim == 2
+    if not is_batched:
+        atomic_numbers = atomic_numbers.unsqueeze(0)
+        charges_mm = charges_mm.unsqueeze(0)
+        xyz_qm = xyz_qm.unsqueeze(0)
+        xyz_mm = xyz_mm.unsqueeze(0)
+
+    xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
+        atomic_numbers,
+        charges_mm,
+        xyz_qm,
+        xyz_mm,
+        cell,
+        cutoff,
+        switch_width,
+        True,
+        use_switching_function,
+    )
+
+    if not is_batched:
+        xyz_qm = xyz_qm.squeeze(0)
+        xyz_mm = xyz_mm.squeeze(0)
+        charges_mm = charges_mm.squeeze(0)
+
+    return xyz_qm, xyz_mm, charges_mm

@@ -7,6 +7,7 @@ Changelog
 * Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
 * Allow `EMLE` and `ANI2xEMLE` to be captured in a CUDA graph with pre-processing enabled, and add `dense_aev` and `use_fused_ops` options to `ANI2xEMLE`, which evaluate the ANI2x model with fixed shapes [#117](https://github.com/chemle/emle-engine/pull/117).
 * Fixed NaN gradients for zero-padded batches [#117](https://github.com/chemle/emle-engine/pull/117).
+* Add `emle.models.preprocess`, which applies the coordinate pre-processing, cutoff and switching function of the EMLE models, so that callers can use their own cutoff and call any model with `preprocess=False` [#118](https://github.com/chemle/emle-engine/pull/118).
 
 [2.0.3](https://github.com/chemle/emle-engine/compare/v2.0.2...v2.0.3) - Nov 2026
 -----------------------------------------------------------------------------

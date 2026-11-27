@@ -19,3 +19,5 @@ The *models* module contains Torch modules for creating EMLE models.
 
 .. autoclass:: emle.models.MACEEMLE
    :no-show-inheritance:
+
+.. autofunction:: emle.models.preprocess

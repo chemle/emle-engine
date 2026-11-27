@@ -800,6 +800,77 @@ def test_deepmd_cutoff(
     )
 
 
+@pytest.mark.parametrize("script", [False, True])
+def test_preprocess_function(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the public preprocess function matches the pre-processing
+    performed by EMLE.forward.
+    """
+    cutoff = 6.0
+    box_length = 30.0
+    cell = box_length * torch.eye(3, dtype=xyz_qm.dtype, device=xyz_qm.device)
+
+    model = EMLE(cutoff=cutoff, dtype=dtype, device=device)
+    func = torch.jit.script(preprocess) if script else preprocess
+
+    # Split the QM region across the periodic boundary.
+    xyz_qm = xyz_qm.detach().clone()
+    xyz_qm[-1, 0] += box_length
+    xyz_mm = xyz_mm.detach()
+
+    for use_switching_function in (False, True):
+        energy_ref = model(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            preprocess=True,
+            use_switching_function=use_switching_function,
+        )
+
+        x, y, q = func(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            cutoff,
+            use_switching_function=use_switching_function,
+        )
+        energy = model(atomic_numbers, q, x, y, cell)
+        assert torch.allclose(energy, energy_ref)
+
+        # Batched inputs with a batched cell.
+        z_batch = atomic_numbers.unsqueeze(0).repeat(2, 1)
+        q_batch = charges_mm.unsqueeze(0).repeat(2, 1)
+        x_batch = xyz_qm.unsqueeze(0).repeat(2, 1, 1)
+        y_batch = xyz_mm.unsqueeze(0).repeat(2, 1, 1)
+        cell_batch = cell.unsqueeze(0).repeat(2, 1, 1)
+
+        energy_ref = model(
+            z_batch,
+            q_batch,
+            x_batch,
+            y_batch,
+            cell_batch,
+            preprocess=True,
+            use_switching_function=use_switching_function,
+        )
+
+        x, y, q = func(
+            z_batch,
+            q_batch,
+            x_batch,
+            y_batch,
+            cell_batch,
+            cutoff,
+            use_switching_function=use_switching_function,
+        )
+        energy = model(z_batch, q, x, y, cell_batch)
+        assert torch.allclose(energy, energy_ref)
+
+
 @pytest.mark.skipif(not has_sire, reason="sire is not installed")
 @pytest.mark.parametrize("use_switching_function", [False, True])
 def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
