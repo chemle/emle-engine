@@ -10,6 +10,9 @@ and :ref:`ref-analyzer` modules.
 .. autoclass:: emle._backends._backend.Backend
    :no-show-inheritance:
 
+.. autoclass:: emle._backends._ace.ACE
+   :no-show-inheritance:
+
 .. autoclass:: emle._backends.AIMNet2
    :no-show-inheritance:
 
