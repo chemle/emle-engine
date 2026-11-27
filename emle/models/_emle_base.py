@@ -892,8 +892,10 @@ class EMLEBase(_torch.nn.Module):
             Array of induced dipoles
         """
 
-        r = 1.0 / mesh_data[0]
-        f1 = _torch.where(mask, EMLEBase._get_f1_slater(r, s.unsqueeze(2) * 2.0), 0.0)
+        # Padding atoms get unit distances and widths to keep gradients finite.
+        r = 1.0 / _torch.where(mask, mesh_data[0], 1.0)
+        s = _torch.where(mask, s.unsqueeze(2), 1.0)
+        f1 = _torch.where(mask, EMLEBase._get_f1_slater(r, s * 2.0), 0.0)
         # Combine the scalar weights first, so the (N_BATCH, N_QM_ATOMS,
         # N_MM_ATOMS, 3) T1 tensor is only multiplied once.
         w = f1 * q.unsqueeze(1)
@@ -1010,7 +1012,8 @@ class EMLEBase(_torch.nn.Module):
         # Mask for padded coordinates; +1e-10 keeps the autograd graph free of
         # inf/nan even where mask is False.
         r_inv = _torch.where(mask, 1.0 / (r + 1e-10), 0.0)
-        T0_slater = _torch.where(mask, EMLEBase._get_T0_slater(r, s.unsqueeze(2)), 0.0)
+        s = _torch.where(mask, s.unsqueeze(2), 1.0)
+        T0_slater = _torch.where(mask, EMLEBase._get_T0_slater(r, s), 0.0)
 
         return (
             r_inv,

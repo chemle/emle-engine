@@ -987,6 +987,47 @@ def test_emle_dense_aev():
     assert torch.allclose(g, g_ref, rtol=1e-10, atol=1e-12)
 
 
+@pytest.mark.parametrize("model_class", [EMLE, ANI2xEMLE])
+@pytest.mark.parametrize("dense_aev", [False, True])
+def test_padded_gradients(model_class, dense_aev):
+    """
+    Check that a zero-padded batch gives the same energies and gradients as
+    the unpadded configurations, with zero gradients for the padding atoms.
+    """
+    dtype = torch.float64
+    z = torch.tensor(numpy.load("tests/input/atomic_numbers.npy"))
+    xyz_qm = torch.tensor(numpy.load("tests/input/xyz_qm.npy"), dtype=dtype)
+    xyz_mm = torch.tensor(numpy.load("tests/input/xyz_mm.npy"), dtype=dtype)
+    charges_mm = torch.tensor(numpy.load("tests/input/charges_mm.npy"), dtype=dtype)
+    n = 15
+
+    model = torch.jit.script(
+        model_class(device=torch.device("cpu"), dtype=dtype, dense_aev=dense_aev)
+    )
+
+    def run(atomic_numbers, x, y, q):
+        x = x.clone().requires_grad_(True)
+        y = y.clone().requires_grad_(True)
+        energy = model(atomic_numbers, q, x, y)
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y))
+
+    # A batch of the molecule and a zero-padded fragment of it.
+    atomic_numbers = torch.stack([z, z])
+    atomic_numbers[1, n:] = -1
+    x = torch.stack([xyz_qm, xyz_qm])
+    x[1, n:] = 0.0
+    y = torch.stack([xyz_mm, xyz_mm])
+    q = torch.stack([charges_mm, charges_mm])
+    energy, grad_qm, grad_mm = run(atomic_numbers, x, y, q)
+
+    for i, size in enumerate((len(z), n)):
+        expected = run(z[:size], xyz_qm[:size], xyz_mm, charges_mm)
+        assert torch.allclose(energy[:, i], expected[0][:, 0], rtol=1e-10, atol=1e-12)
+        assert torch.allclose(grad_qm[i, :size], expected[1], rtol=1e-10, atol=1e-12)
+        assert torch.allclose(grad_mm[i], expected[2], rtol=1e-10, atol=1e-12)
+    assert torch.all(grad_qm[1, n:] == 0.0)
+
+
 def _require_fused_ops(device):
     """
     Build the fused operators, failing if they can't be built, and skip if
@@ -1080,11 +1121,12 @@ def test_ani2x_capturable(
 
     atol = 1e-5 if dtype == torch.float32 else 1e-10
 
-    # A batch of two configurations.
+    # A batch of the molecule and a zero-padded fragment of it.
     z = atomic_numbers.unsqueeze(0).repeat(2, 1)
+    z[1, -4:] = -1
     q = charges_mm.to(dtype).unsqueeze(0).repeat(2, 1)
     x = xyz_qm.detach().to(dtype).unsqueeze(0).repeat(2, 1, 1)
-    x[1] += 0.01 * torch.randn_like(x[1])
+    x[1, -4:] = 0.0
     y = xyz_mm.detach().to(dtype).unsqueeze(0).repeat(2, 1, 1)
 
     results = []
@@ -1095,10 +1137,7 @@ def test_ani2x_capturable(
         results.append((energy,) + torch.autograd.grad(energy.sum(), (x_m, y_m)))
     for a, b in zip(*results):
         assert torch.allclose(a, b, rtol=0.0, atol=atol)
-
-    # Padding in the second configuration.
-    z[1, -4:] = -1
-    assert torch.allclose(reference(z, q, x, y), model(z, q, x, y), rtol=0.0, atol=atol)
+        assert torch.isfinite(b).all()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
@@ -1225,9 +1264,7 @@ def test_emle_fused_ops(device, alpha_mode, method):
     expected = run(reference)
     result = run(model)
     for a, b in zip(result, expected):
-        # The standard model gives NaN gradients for the padded configuration.
-        finite = torch.isfinite(b)
-        assert torch.allclose(a[finite], b[finite], rtol=1e-10, atol=1e-12)
+        assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
         assert torch.isfinite(a).all()
 
     # Padding the MM region with zero charges at the origin, as Sire does,

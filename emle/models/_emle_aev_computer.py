@@ -364,9 +364,12 @@ class EMLEAEVComputer(_torch.nn.Module):
         else:
             aev = self._aev
 
+        # Padding atoms have zero AEVs, so divide them by one to keep gradients finite.
+        real = zid.unsqueeze(2) > -1
         norm = _torch.linalg.norm(aev, dim=2, keepdim=True)
+        norm = _torch.where(real, norm, _torch.ones_like(norm))
 
-        aev = self._apply_mask(_torch.where(zid.unsqueeze(2) > -1, aev / norm, 0.0))
+        aev = self._apply_mask(_torch.where(real, aev / norm, 0.0))
 
         return aev
 
