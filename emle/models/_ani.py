@@ -397,8 +397,12 @@ class ANI2xEMLE(_torch.nn.Module):
             fused=self._use_fused_ops,
         )
         self._networks = _StackedANINetworks(self._ani2x._neural_networks)
-        self._elem_idx_map = self._ani2x._species_converter.conv_tensor.to(
-            device=self._device, dtype=_torch.long
+        self.register_buffer(
+            "_elem_idx_map",
+            self._ani2x._species_converter.conv_tensor.to(
+                device=self._device, dtype=_torch.long
+            ),
+            persistent=False,
         )
 
     def to(self, *args, **kwargs):

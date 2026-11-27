@@ -1511,6 +1511,18 @@ def test_ani2x_capturable(
         assert torch.isfinite(b).all()
 
 
+def test_ani2x_capturable_buffers():
+    """
+    Check that the element map of the capturable ANI2xEMLE path is a buffer,
+    so that TorchScript models move it between devices, and that it isn't
+    saved in the state dict.
+    """
+    model = ANI2xEMLE(dense_aev=True, device=device)
+    assert "_elem_idx_map" in dict(model.named_buffers())
+    assert "_elem_idx_map" in dict(torch.jit.script(model).named_buffers())
+    assert "_elem_idx_map" not in model.state_dict()
+
+
 @pytest.mark.parametrize("script", [False, True])
 def test_ani2x_capturable_elements(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
