@@ -366,11 +366,10 @@ class EMLEBase(_torch.nn.Module):
         Returns
         -------
 
-        result: (torch.Tensor (N_BATCH, N_QM_ATOMS,),
-                 torch.Tensor (N_BATCH, N_QM_ATOMS,),
-                 torch.Tensor (N_BATCH, N_QM_ATOMS,),
-                 torch.Tensor (N_BATCH, N_QM_ATOMS * 3, N_QM_ATOMS * 3,))
-            Valence widths, core charges, valence charges, A_thole tensor
+        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+            Valence widths, core charges and valence charges, with shape
+            (N_BATCH, N_QM_ATOMS), and the A_thole tensor, with shape
+            (N_BATCH, N_QM_ATOMS * 3, N_QM_ATOMS * 3).
         """
 
         # Mask for padded coordinates.

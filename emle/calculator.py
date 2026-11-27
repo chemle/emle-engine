@@ -304,7 +304,7 @@ class EMLECalculator:
             which are the only ones supported unless declared with
             'model_charges' and 'model_mults', along with a placeholder name for
             the xyz file that will be replaced with the file generated at runtime,
-            e.g.:
+            e.g.::
 
                 %pal nprocs 4 end
                 !BLYP 6-31G* verytightscf
