@@ -1143,14 +1143,15 @@ def test_ani2x_capturable(
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 @pytest.mark.parametrize("use_fused_ops", [False, True])
 @pytest.mark.parametrize("preprocess", [False, True])
+@pytest.mark.parametrize("script", [False, True])
 def test_ani2x_cuda_graph(
-    use_fused_ops, preprocess, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+    use_fused_ops, preprocess, script, atomic_numbers, charges_mm, xyz_qm, xyz_mm
 ):
     """
-    Check that a TorchScript ANI2xEMLE model with dense AEVs, or with the
-    fused operators, can be captured in a CUDA graph, and that replaying the
-    graph for new coordinates gives the same energy and forces as the
-    standard model.
+    Check that an ANI2xEMLE model with dense AEVs, or with the fused
+    operators, can be captured in a CUDA graph, with or without TorchScript,
+    and that replaying the graph for new coordinates gives the same energy
+    and forces as the standard model.
     """
     if use_fused_ops:
         _require_fused_ops("cuda")
@@ -1162,14 +1163,14 @@ def test_ani2x_cuda_graph(
     if preprocess:
         cell = 30.0 * torch.eye(3, dtype=xyz_qm.dtype, device=device)
     reference = ANI2xEMLE(device=device, cutoff=cutoff)
-    model = torch.jit.script(
-        ANI2xEMLE(
-            device=device,
-            cutoff=cutoff,
-            dense_aev=not use_fused_ops,
-            use_fused_ops=use_fused_ops,
-        )
+    model = ANI2xEMLE(
+        device=device,
+        cutoff=cutoff,
+        dense_aev=not use_fused_ops,
+        use_fused_ops=use_fused_ops,
     )
+    if script:
+        model = torch.jit.script(model)
 
     x = xyz_qm.detach().clone().to(device).requires_grad_(True)
     y = xyz_mm.detach().clone().to(device).requires_grad_(True)

@@ -397,6 +397,9 @@ class ANI2xEMLE(_torch.nn.Module):
             fused=self._use_fused_ops,
         )
         self._networks = _StackedANINetworks(self._ani2x._neural_networks)
+        self._elem_idx_map = self._ani2x._species_converter.conv_tensor.to(
+            device=self._device, dtype=_torch.long
+        )
 
     def to(self, *args, **kwargs):
         """
@@ -407,6 +410,9 @@ class ANI2xEMLE(_torch.nn.Module):
         if self._capturable:
             self._aev_computer = self._aev_computer.to(*args, **kwargs)
             self._networks = self._networks.to(*args, **kwargs)
+            self._elem_idx_map = self._elem_idx_map.to(
+                self._networks._layers[0].weight.device
+            )
 
         # Check for a device type in args and update the device attribute.
         for arg in args:
@@ -425,6 +431,7 @@ class ANI2xEMLE(_torch.nn.Module):
         if self._capturable:
             self._aev_computer = self._aev_computer.cpu(**kwargs)
             self._networks = self._networks.cpu(**kwargs)
+            self._elem_idx_map = self._elem_idx_map.cpu()
         self._device = _torch.device("cpu")
         return self
 
@@ -437,6 +444,7 @@ class ANI2xEMLE(_torch.nn.Module):
         if self._capturable:
             self._aev_computer = self._aev_computer.cuda(**kwargs)
             self._networks = self._networks.cuda(**kwargs)
+            self._elem_idx_map = self._elem_idx_map.cuda(**kwargs)
         self._device = _torch.device("cuda")
         return self
 
@@ -549,7 +557,7 @@ class ANI2xEMLE(_torch.nn.Module):
 
         # Get the in vacuo energy and the AEVs.
         if self._capturable:
-            elem_idxs = self._ani2x._species_converter(atomic_numbers, False)
+            elem_idxs = self._elem_idx_map[atomic_numbers]
             aev = self._aev_computer._compute_aev(elem_idxs, xyz_qm)
             E_vac = self._networks(elem_idxs, aev) + self._ani2x._energy_shifter(
                 elem_idxs, False
