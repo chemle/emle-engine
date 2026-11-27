@@ -474,11 +474,13 @@ class EMLE(_torch.nn.Module):
 
         batch_size = self._atomic_numbers.shape[0]
 
-        # Ensure cell is a tensor and repeat for batch size if necessary.
+        # Ensure cell is a tensor and expand it to the batch size.
         if cell is not None:
             if isinstance(cell, _torch.Tensor):
+                cell = cell.to(dtype=self._xyz_qm.dtype, device=self._xyz_qm.device)
                 if cell.ndim == 2:
-                    cell = cell.repeat(batch_size, 1, 1).to(self._device)
+                    cell = cell.unsqueeze(0)
+                cell = cell.expand(batch_size, 3, 3)
             else:
                 raise TypeError("'cell' must be of type 'torch.Tensor'")
 
@@ -545,9 +547,7 @@ class EMLE(_torch.nn.Module):
         # Convert coordinates to Bohr.
         xyz_qm_bohr = self._xyz_qm * ANGSTROM_TO_BOHR
         xyz_mm_bohr = self._xyz_mm * ANGSTROM_TO_BOHR
-        cell_bohr = (
-            None if cell is None else cell.to(xyz_qm_bohr.dtype) * ANGSTROM_TO_BOHR
-        )
+        cell_bohr = None if cell is None else cell * ANGSTROM_TO_BOHR
 
         # Compute the static energy.
         if self._method == "mm":

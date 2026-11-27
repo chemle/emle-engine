@@ -45,6 +45,15 @@ inline void min_image(double* d, const double* C, const double* I) {
   for (int j = 0; j < 3; ++j) d[j] -= n[0] * C[j] + n[1] * C[3 + j] + n[2] * C[6 + j];
 }
 
+void check_cell(const Tensor& xq, const Tensor& cell, const Tensor& inv_cell) {
+  for (const auto& t : {cell, inv_cell}) {
+    TORCH_CHECK(t.dim() == 3 && t.size(0) == xq.size(0) && t.size(1) == 3 && t.size(2) == 3,
+                "The cell and its inverse must have shape (B, 3, 3)");
+    TORCH_CHECK(t.scalar_type() == xq.scalar_type() && t.device() == xq.device(),
+                "The cell and its inverse must have the same dtype and device as the positions");
+  }
+}
+
 template <typename scalar_t>
 void load_cell(const Tensor& cell, const Tensor& inv_cell, int64_t b, double* C, double* I) {
   auto CA = cell.accessor<scalar_t, 3>(); auto IA = inv_cell.accessor<scalar_t, 3>();
@@ -205,6 +214,7 @@ std::tuple<Tensor, Tensor, Tensor> electrostatics_fwd_cpu(const Tensor& xq_, con
                                                           const Tensor& inv_cell_) {
   auto xq = xq_.contiguous(), xm = xm_.contiguous(), q = q_.contiguous(), s = s_.contiguous();
   auto qc = qc_.contiguous(), qv = qv_.contiguous(), mask = mask_.contiguous();
+  check_cell(xq, cell_, inv_cell_);
   auto cell = cell_.contiguous(), inv_cell = inv_cell_.contiguous();
   auto E = torch::zeros({xq.size(0)}, xq.options());
   auto fields = torch::zeros_like(xq), F0 = torch::zeros_like(xq);
@@ -220,6 +230,7 @@ std::tuple<Tensor, Tensor, Tensor, Tensor, Tensor, Tensor> electrostatics_bwd_cp
     const Tensor& gF0_) {
   auto xq = xq_.contiguous(), xm = xm_.contiguous(), q = q_.contiguous(), s = s_.contiguous();
   auto qc = qc_.contiguous(), qv = qv_.contiguous(), mask = mask_.contiguous();
+  check_cell(xq, cell_, inv_cell_);
   auto cell = cell_.contiguous(), inv_cell = inv_cell_.contiguous();
   auto gE = gE_.contiguous(), gF = gF_.contiguous(), gF0 = gF0_.contiguous();
   auto g_xq = torch::zeros_like(xq), g_xm = torch::zeros_like(xm), g_q = torch::zeros_like(q);

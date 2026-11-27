@@ -184,6 +184,15 @@ __global__ void bwd_mm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
 
 static const int THREADS = 256;
 
+void check_cell(const torch::Tensor& xq, const torch::Tensor& cell, const torch::Tensor& inv_cell) {
+  for (const auto& t : {cell, inv_cell}) {
+    TORCH_CHECK(t.dim() == 3 && t.size(0) == xq.size(0) && t.size(1) == 3 && t.size(2) == 3,
+                "The cell and its inverse must have shape (B, 3, 3)");
+    TORCH_CHECK(t.scalar_type() == xq.scalar_type() && t.device() == xq.device(),
+                "The cell and its inverse must have the same dtype and device as the positions");
+  }
+}
+
 std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
                                          const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in,
                                          const torch::Tensor& cell_in, const torch::Tensor& inv_cell_in) {
@@ -194,6 +203,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(
   torch::Tensor qc = qc_in;
   torch::Tensor qv = qv_in;
   torch::Tensor mask = mask_in;
+  check_cell(xq_in, cell_in, inv_cell_in);
   torch::Tensor cell = cell_in.contiguous();
   torch::Tensor inv_cell = inv_cell_in.contiguous();
   const c10::cuda::CUDAGuard guard(xq.device());
@@ -224,6 +234,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   torch::Tensor qc = qc_in;
   torch::Tensor qv = qv_in;
   torch::Tensor mask = mask_in;
+  check_cell(xq_in, cell_in, inv_cell_in);
   torch::Tensor cell = cell_in.contiguous();
   torch::Tensor inv_cell = inv_cell_in.contiguous();
   torch::Tensor gE = gE_in;

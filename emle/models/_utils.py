@@ -201,8 +201,9 @@ def _qm_mm_distances(
 
 def _check_cell(cell: _torch.Tensor, cutoff: float):
     """
-    Check that half the smallest perpendicular width of the cell exceeds
-    the cutoff, so that the minimum image convention is valid.
+    Check that the cell isn't singular and that half its smallest
+    perpendicular width exceeds the cutoff, so that the minimum image
+    convention is valid.
 
     Parameters
     ----------
@@ -216,17 +217,18 @@ def _check_cell(cell: _torch.Tensor, cutoff: float):
     a, b, c = cell[:, 0], cell[:, 1], cell[:, 2]
     areas = _torch.stack(
         (
-            _torch.linalg.cross(b, c).norm(dim=-1),
-            _torch.linalg.cross(c, a).norm(dim=-1),
-            _torch.linalg.cross(a, b).norm(dim=-1),
+            _torch.linalg.norm(_torch.linalg.cross(b, c), dim=-1),
+            _torch.linalg.norm(_torch.linalg.cross(c, a), dim=-1),
+            _torch.linalg.norm(_torch.linalg.cross(a, b), dim=-1),
         )
     )
     half_width = 0.5 * _torch.linalg.det(cell).abs() / areas.max(dim=0).values
+    if not bool((_torch.isfinite(half_width) & (half_width > 0.0)).all()):
+        raise ValueError("The cell vectors must not be singular")
     if bool((half_width <= cutoff).any()):
         raise ValueError(
-            f"Half the smallest perpendicular width of the cell "
-            f"({half_width.min().item():.4f} A) must exceed the cutoff "
-            f"({cutoff:.4f} A)"
+            "Half the smallest perpendicular width of the cell must exceed "
+            "the cutoff"
         )
 
 
@@ -416,8 +418,10 @@ def _apply_cutoff(
     charges_mm: torch.Tensor (BATCH, N_MM_ATOMS)
         The MM charges.
     """
-    if cell is not None and cell.ndim == 2:
-        cell = cell.unsqueeze(0).expand(xyz_qm.shape[0], 3, 3)
+    if cell is not None:
+        cell = cell.to(dtype=xyz_qm.dtype, device=xyz_qm.device)
+        if cell.ndim == 2:
+            cell = cell.unsqueeze(0).expand(xyz_qm.shape[0], 3, 3)
 
     if (
         cell is not None
@@ -428,6 +432,8 @@ def _apply_cutoff(
         if not _torch.jit.is_scripting():
             if not (cell.is_cuda and _torch.cuda.is_current_stream_capturing()):
                 _check_cell(cell, cutoff)
+        elif not cell.is_cuda:
+            _check_cell(cell, cutoff)
 
     if preprocess:
         if cutoff is None:

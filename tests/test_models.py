@@ -1112,12 +1112,18 @@ def test_minimum_image_large_box(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
         assert torch.allclose(energy, energy_ref)
 
 
-def test_minimum_image_small_box(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+@pytest.mark.parametrize("script", [False, True])
+def test_minimum_image_small_box(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
     Check that an error is raised when half the smallest perpendicular box
-    width doesn't exceed the cutoff.
+    width doesn't exceed the cutoff, or the cell is singular.
     """
+    if script and torch.device(device).type == "cuda":
+        pytest.skip("The cell isn't checked by scripted models on CUDA")
+
     model = EMLE(cutoff=6.0, dtype=dtype, device=device)
+    if script:
+        model = torch.jit.script(model)
 
     # A sheared cell, with a perpendicular width of 10 A along z.
     cell = torch.tensor(
@@ -1126,8 +1132,43 @@ def test_minimum_image_small_box(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
         device=device,
     )
 
-    with pytest.raises(ValueError):
+    errors = (ValueError, torch.jit.Error)
+    with pytest.raises(errors, match="must exceed the cutoff"):
         model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, preprocess=True)
+
+    with pytest.raises(errors, match="must not be singular"):
+        model(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            torch.zeros_like(cell),
+            preprocess=True,
+        )
+
+
+def test_cell_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the cell is converted to the dtype of the model.
+    """
+    model = EMLE(cutoff=6.0, dtype=torch.float64, device=device)
+    cell = 30.0 * torch.eye(3, dtype=torch.float32, device=device)
+    args = (
+        atomic_numbers,
+        charges_mm.to(torch.float64),
+        xyz_qm.detach().to(torch.float64),
+        xyz_mm.detach().to(torch.float64),
+    )
+
+    for preprocess in (False, True):
+        energy = model(*args, cell, preprocess=preprocess, use_switching_function=True)
+        energy_ref = model(
+            *args,
+            cell.to(torch.float64),
+            preprocess=preprocess,
+            use_switching_function=True,
+        )
+        assert torch.equal(energy, energy_ref)
 
 
 @pytest.mark.skipif(not has_sire, reason="sire is not installed")
@@ -1681,6 +1722,10 @@ def test_emle_fused_ops(device, alpha_mode, method):
         assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
         assert torch.isfinite(a).all()
     assert not torch.allclose(result_pbc[0], result[0])
+
+    # A single cell with a batch dimension is used for every configuration.
+    for a, b in zip(run(model, cell.unsqueeze(0)), expected_pbc):
+        assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
 
     # Padding the MM region with zero charges at the origin, as Sire does,
     # changes nothing.
