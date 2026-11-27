@@ -58,6 +58,7 @@ environments for each of the optional in-vacuo backends:
     pixi install -e sire    # adds the OpenMM/Sire integration
     pixi install -e full    # deepmd + xtb + ambertools + mace + sire combined
     pixi install -e cuda    # adds the CUDA compiler for the fused operators (Linux)
+    pixi install -e mace-cuda  # mace + cuda combined (Linux)
 
 Then run commands inside an environment with ``pixi run -e <name> <command>``,
 or activate one with ``pixi shell -e <name>``. (Omit ``-e <name>`` to use the
@@ -87,8 +88,10 @@ If you are developing and want an editable install, use:
 Fused operators
 ---------------
 
-``EMLE(use_fused_ops=True)`` uses optional fused C++/CUDA operators for the
-QM/MM electrostatics and the AEVs. By default they are compiled the first
+The ``use_fused_ops=True`` option of ``EMLE``, ``ANI2xEMLE``, ``MACEEMLE``
+and ``MACEEMLEJoint`` uses optional fused C++/CUDA operators for the QM/MM
+electrostatics and, on GPUs, the AEVs. They give the same results, are
+faster and use much less memory. By default they are compiled the first
 time they are used, which requires a C++ compiler, ``ninja`` and, for GPUs,
 a CUDA compiler with the same CUDA version as PyTorch, which is printed by
 ``python -c "import torch; print(torch.version.cuda)"``. With ``conda-forge``,
@@ -99,7 +102,7 @@ e.g. for CUDA 12.9:
     conda install -c conda-forge cxx-compiler ninja cuda-nvcc cuda-cudart-dev "cuda-version=12.9"
     export CUDA_HOME=$CONDA_PREFIX
 
-(The ``cuda`` pixi environment sets this up.) With a pip installed PyTorch,
+(The ``cuda`` and ``mace-cuda`` pixi environments set this up.) With a pip installed PyTorch,
 install ``ninja`` with pip, and use the system C++ compiler and a CUDA
 toolkit from NVIDIA with the same CUDA version as the PyTorch wheel, setting
 ``CUDA_HOME`` to its location.
@@ -110,7 +113,10 @@ To compile them when installing ``emle-engine`` instead, use:
 
     EMLE_BUILD_EXTENSIONS=1 pip install --no-build-isolation .
 
-(Set ``EMLE_WITH_CUDA=0`` to build only the CPU operators.)
+(Set ``EMLE_WITH_CUDA=0`` to build only the CPU operators.) To prevent
+the operators being compiled when they are first used, e.g. on a cluster
+where they should only be built at install time, set
+``EMLE_JIT_EXTENSIONS=0``.
 
 .. note::
 
