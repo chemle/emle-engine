@@ -154,6 +154,82 @@ def _switching_function(
     return 1.0 - x * x * x * (6.0 * x * x - 15.0 * x + 10.0)
 
 
+def _qm_mm_distances(
+    atomic_numbers: _torch.Tensor,
+    xyz_qm: _torch.Tensor,
+    xyz_mm: _torch.Tensor,
+    cell: Optional[_torch.Tensor],
+) -> _torch.Tensor:
+    """
+    Compute the QM-MM distances, using the minimum image for each pair if
+    'cell' is not None.
+
+    Parameters
+    ----------
+
+    atomic_numbers: torch.Tensor (BATCH, N_QM_ATOMS)
+        Atomic numbers of the QM atoms. Padding atoms are indicated using
+        a value of zero or less.
+
+    xyz_qm: torch.Tensor (BATCH, N_QM_ATOMS, 3)
+        Positions of the QM atoms in Angstrom.
+
+    xyz_mm: torch.Tensor (BATCH, N_MM_ATOMS, 3)
+        Positions of the MM atoms in Angstrom.
+
+    cell: Optional[torch.Tensor] (BATCH, 3, 3)
+        The simulation cell vectors in Angstrom.
+
+    Returns
+    -------
+
+    torch.Tensor (BATCH, N_MM_ATOMS, N_QM_ATOMS)
+        The distances, set to infinity for padding atoms.
+    """
+    mask = (atomic_numbers > 0).unsqueeze(1)
+    if cell is None:
+        dist = _torch.cdist(xyz_mm, xyz_qm)
+    else:
+        batch_size, n_mm, n_qm = xyz_mm.shape[0], xyz_mm.shape[1], xyz_qm.shape[1]
+        delta = xyz_mm.unsqueeze(2) - xyz_qm.unsqueeze(1)
+        delta = _minimum_image(delta.reshape(batch_size, n_mm * n_qm, 3), cell)
+        dist2 = (delta * delta).sum(-1).reshape(batch_size, n_mm, n_qm)
+        # Padding atoms can coincide with MM atoms, giving NaN gradients.
+        dist = _torch.where(mask, dist2, 1.0).sqrt()
+    return dist.masked_fill(~mask, float("inf"))
+
+
+def _check_cell(cell: _torch.Tensor, cutoff: float):
+    """
+    Check that half the smallest perpendicular width of the cell exceeds
+    the cutoff, so that the minimum image convention is valid.
+
+    Parameters
+    ----------
+
+    cell: torch.Tensor (BATCH, 3, 3)
+        The simulation cell vectors in Angstrom.
+
+    cutoff: float
+        The QM/MM cutoff distance in Angstrom.
+    """
+    a, b, c = cell[:, 0], cell[:, 1], cell[:, 2]
+    areas = _torch.stack(
+        (
+            _torch.linalg.cross(b, c).norm(dim=-1),
+            _torch.linalg.cross(c, a).norm(dim=-1),
+            _torch.linalg.cross(a, b).norm(dim=-1),
+        )
+    )
+    half_width = 0.5 * _torch.linalg.det(cell).abs() / areas.max(dim=0).values
+    if bool((half_width <= cutoff).any()):
+        raise ValueError(
+            f"Half the smallest perpendicular width of the cell "
+            f"({half_width.min().item():.4f} A) must exceed the cutoff "
+            f"({cutoff:.4f} A)"
+        )
+
+
 def _preprocess_coordinates(
     atomic_numbers: _torch.Tensor,
     charges_mm: _torch.Tensor,
@@ -219,9 +295,7 @@ def _preprocess_coordinates(
     xyz_mm = center + _minimum_image(xyz_mm - center, cell)
 
     # Find the distance from each MM atom to the nearest QM atom.
-    dist = _torch.cdist(xyz_mm, xyz_qm)
-    dist = dist.masked_fill(~(atomic_numbers > 0).unsqueeze(1), float("inf"))
-    min_dist = dist.min(dim=2).values
+    min_dist = _qm_mm_distances(atomic_numbers, xyz_qm, xyz_mm, cell).min(dim=2).values
 
     # Apply a hard cutoff.
     charges_mm = _torch.where(
@@ -236,6 +310,7 @@ def _apply_switching_function(
     charges_mm: _torch.Tensor,
     xyz_qm: _torch.Tensor,
     xyz_mm: _torch.Tensor,
+    cell: Optional[_torch.Tensor],
     cutoff: float,
     switch_width: float,
 ) -> _torch.Tensor:
@@ -259,6 +334,10 @@ def _apply_switching_function(
     xyz_mm: torch.Tensor (BATCH, N_MM_ATOMS, 3)
         Positions of the MM atoms in Angstrom.
 
+    cell: Optional[torch.Tensor] (BATCH, 3, 3)
+        The simulation cell vectors in Angstrom. If not None, the minimum
+        image distances are used.
+
     cutoff: float
         The QM/MM cutoff distance in Angstrom.
 
@@ -273,9 +352,7 @@ def _apply_switching_function(
         The MM charges, scaled by the switching function.
     """
     # Find the distance from each MM atom to the nearest QM atom.
-    dist = _torch.cdist(xyz_mm, xyz_qm)
-    dist = dist.masked_fill(~(atomic_numbers > 0).unsqueeze(1), float("inf"))
-    min_dist = dist.min(dim=2).values
+    min_dist = _qm_mm_distances(atomic_numbers, xyz_qm, xyz_mm, cell).min(dim=2).values
 
     return charges_mm * _switching_function(min_dist, cutoff, switch_width)
 
@@ -339,14 +416,25 @@ def _apply_cutoff(
     charges_mm: torch.Tensor (BATCH, N_MM_ATOMS)
         The MM charges.
     """
+    if cell is not None and cell.ndim == 2:
+        cell = cell.unsqueeze(0).expand(xyz_qm.shape[0], 3, 3)
+
+    if (
+        cell is not None
+        and cutoff is not None
+        and (preprocess or use_switching_function)
+    ):
+        # Raising needs a host sync, which isn't allowed in a CUDA graph.
+        if not _torch.jit.is_scripting():
+            if not (cell.is_cuda and _torch.cuda.is_current_stream_capturing()):
+                _check_cell(cell, cutoff)
+
     if preprocess:
         if cutoff is None:
             raise ValueError(
                 "'cutoff' must be specified when creating the model "
                 "in order to use 'preprocess'"
             )
-        if cell is not None and cell.ndim == 2:
-            cell = cell.unsqueeze(0).expand(xyz_qm.shape[0], 3, 3)
         xyz_qm, xyz_mm, charges_mm = _preprocess_coordinates(
             atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, cutoff
         )
@@ -358,7 +446,7 @@ def _apply_cutoff(
                 "in order to use 'use_switching_function'"
             )
         charges_mm = _apply_switching_function(
-            atomic_numbers, charges_mm, xyz_qm, xyz_mm, cutoff, switch_width
+            atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, cutoff, switch_width
         )
 
     return xyz_qm, xyz_mm, charges_mm

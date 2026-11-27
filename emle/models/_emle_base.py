@@ -17,7 +17,7 @@ from typing import Tuple, Optional
 
 import torchani as _torchani
 
-from ._utils import _sanitize_alpha_mode
+from ._utils import _minimum_image, _sanitize_alpha_mode
 
 
 class EMLEBase(_torch.nn.Module):
@@ -980,7 +980,11 @@ class EMLEBase(_torch.nn.Module):
 
     @staticmethod
     def _get_mesh_data(
-        xyz: Tensor, xyz_mesh: Tensor, s: Tensor, mask: Tensor
+        xyz: Tensor,
+        xyz_mesh: Tensor,
+        s: Tensor,
+        mask: Tensor,
+        cell: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor, Tensor]:
         """
         Internal method, calculates mesh_data object.
@@ -1000,6 +1004,10 @@ class EMLEBase(_torch.nn.Module):
         mask: torch.Tensor (N_BATCH, MAX_QM_ATOMS)
             Mask for padded coordinates.
 
+        cell: Optional[torch.Tensor] (N_BATCH, 3, 3)
+            The simulation cell vectors, in the same units as the positions.
+            If not None, the minimum image displacements are used.
+
         Returns
         -------
 
@@ -1007,6 +1015,10 @@ class EMLEBase(_torch.nn.Module):
             Tuple of mesh data objects.
         """
         rr = xyz_mesh.unsqueeze(1) - xyz.unsqueeze(2)
+        if cell is not None:
+            batch_size, n_qm, n_mm = rr.shape[0], rr.shape[1], rr.shape[2]
+            rr = _minimum_image(rr.reshape(batch_size, n_qm * n_mm, 3), cell)
+            rr = rr.reshape(batch_size, n_qm, n_mm, 3)
         r = (rr * rr).sum(-1).sqrt()
 
         # Mask for padded coordinates; +1e-10 keeps the autograd graph free of

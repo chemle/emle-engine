@@ -871,6 +871,153 @@ def test_preprocess_function(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm)
         assert torch.allclose(energy, energy_ref)
 
 
+def test_minimum_image_qm_mm(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the QM-MM interactions use the minimum image of each pair, so
+    that the energy and forces are continuous when an MM atom crosses the
+    boundary of the box centred on the QM region.
+    """
+    from emle.models import EMLEBase
+
+    ANGSTROM_TO_BOHR = 1.8897261258369282
+
+    # L / 2 exceeds the cutoff, but not the cutoff plus the QM region extent.
+    cutoff = 6.0
+    box_length = 14.0
+    cell = box_length * torch.eye(3, dtype=torch.float64, device=device)
+
+    model = EMLE(cutoff=cutoff, dtype=torch.float64, device=device)
+
+    xyz_qm = xyz_qm.detach().to(torch.float64)
+    center = xyz_qm.mean(dim=0)
+    charge = torch.tensor([0.5], dtype=torch.float64, device=device)
+
+    def energy(xq, xm, use_switching_function):
+        return model(
+            atomic_numbers,
+            charge,
+            xq,
+            xm,
+            cell,
+            preprocess=True,
+            use_switching_function=use_switching_function,
+        ).sum()
+
+    def reference(xq, xm):
+        # Explicit minimum image displacements in the cubic box.
+        rr = xm.unsqueeze(0) - xq.unsqueeze(1)
+        rr = rr - box_length * torch.round(rr / box_length)
+        rr = (rr * ANGSTROM_TO_BOHR).unsqueeze(0)
+        r = rr.norm(dim=-1)
+
+        s, q_core, q_val, A_thole = model._emle_base(
+            atomic_numbers.unsqueeze(0),
+            xq.unsqueeze(0),
+            torch.zeros(1, dtype=torch.int64, device=device),
+        )
+        mask = torch.ones_like(r, dtype=torch.bool)[:, :, :1]
+        mesh_data = (
+            1.0 / r,
+            EMLEBase._get_T0_slater(r, s.unsqueeze(2)),
+            rr * (-(r**-3)).unsqueeze(-1),
+        )
+        E_static = model._emle_base.get_static_energy(
+            q_core, q_val, charge.unsqueeze(0), mesh_data
+        )
+        E_ind = model._emle_base.get_induced_energy(
+            A_thole, charge.unsqueeze(0), s, mesh_data, mask
+        )
+        return (E_static + E_ind).sum()
+
+    # Move an MM atom across the box boundary at x = L / 2 from the QM centre,
+    # while it stays within the cutoff of the nearest QM atom.
+    results = []
+    for dx in (-1e-6, 1e-6):
+        xq = xyz_qm.clone().requires_grad_()
+        offset = [0.5 * box_length + dx, -0.92, -2.44]
+        xm = center + torch.tensor(offset, dtype=torch.float64, device=device)
+        xm = xm.unsqueeze(0).requires_grad_()
+
+        E = energy(xq, xm, False)
+        grad = torch.autograd.grad(E, (xq, xm))
+
+        E_ref = reference(xq, xm)
+        grad_ref = torch.autograd.grad(E_ref, (xq, xm))
+
+        assert torch.allclose(E, E_ref)
+        assert torch.allclose(grad[0], grad_ref[0])
+        assert torch.allclose(grad[1], grad_ref[1])
+
+        E_switch = energy(xq, xm, True)
+        grad_switch = torch.autograd.grad(E_switch, (xq, xm))
+
+        results.append((E, grad, E_switch, grad_switch))
+
+    (E0, g0, E0_s, g0_s), (E1, g1, E1_s, g1_s) = results
+    assert torch.allclose(E0, E1, atol=1e-8)
+    assert torch.allclose(E0_s, E1_s, atol=1e-8)
+    for a, b in zip(g0 + g0_s, g1 + g1_s):
+        assert torch.allclose(a, b, atol=1e-6)
+
+
+def test_minimum_image_large_box(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the minimum image doesn't change the result when half the box
+    width exceeds the cutoff plus the QM region extent.
+    """
+    cutoff = 6.0
+    cell = 30.0 * torch.eye(3, dtype=torch.float64, device=device)
+    model = EMLE(cutoff=cutoff, dtype=torch.float64, device=device)
+
+    charges_mm = charges_mm.to(torch.float64)
+    xyz_qm = xyz_qm.detach().to(torch.float64)
+    xyz_mm = xyz_mm.detach().to(torch.float64)
+
+    for use_switching_function in (False, True):
+        energy = model(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            preprocess=True,
+            use_switching_function=use_switching_function,
+        )
+
+        # Without the cell, the direct distances of the re-imaged coordinates
+        # are used.
+        x, y, q = preprocess(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            cutoff,
+            use_switching_function=use_switching_function,
+        )
+        energy_ref = model(atomic_numbers, q, x, y)
+
+        assert torch.allclose(energy, energy_ref)
+
+
+def test_minimum_image_small_box(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that an error is raised when half the smallest perpendicular box
+    width doesn't exceed the cutoff.
+    """
+    model = EMLE(cutoff=6.0, dtype=dtype, device=device)
+
+    # A sheared cell, with a perpendicular width of 10 A along z.
+    cell = torch.tensor(
+        [[20.0, 0.0, 0.0], [5.0, 20.0, 0.0], [5.0, 5.0, 10.0]],
+        dtype=xyz_qm.dtype,
+        device=device,
+    )
+
+    with pytest.raises(ValueError):
+        model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, preprocess=True)
+
+
 @pytest.mark.skipif(not has_sire, reason="sire is not installed")
 @pytest.mark.parametrize("use_switching_function", [False, True])
 def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
