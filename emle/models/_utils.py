@@ -232,6 +232,54 @@ def _check_cell(cell: _torch.Tensor, cutoff: float):
         )
 
 
+def _raise_unsupported(index: _torch.Tensor, atomic_numbers: _torch.Tensor):
+    """
+    Raise an error if any of the QM elements are unsupported.
+
+    Parameters
+    ----------
+
+    index: torch.Tensor
+        The index of each QM element in the model, -1 if unsupported.
+
+    atomic_numbers: torch.Tensor
+        Atomic numbers of the QM atoms, with padding atoms indicated by a value
+        of zero or less.
+    """
+    if bool(((atomic_numbers > 0) & (index < 0)).any()):
+        raise ValueError("The model does not support all of the QM elements")
+
+
+def _check_elements(
+    index: _torch.Tensor, atomic_numbers: _torch.Tensor, capturable: bool
+):
+    """
+    Raise an error if any of the QM elements are unsupported. For a model that
+    can be captured in a CUDA graph, the check is skipped where it would need
+    a host sync, i.e. during capture, or for TorchScript models on CUDA.
+
+    Parameters
+    ----------
+
+    index: torch.Tensor
+        The index of each QM element in the model, -1 if unsupported.
+
+    atomic_numbers: torch.Tensor
+        Atomic numbers of the QM atoms, with padding atoms indicated by a value
+        of zero or less.
+
+    capturable: bool
+        Whether the model can be captured in a CUDA graph.
+    """
+    if not capturable:
+        _raise_unsupported(index, atomic_numbers)
+    elif not _torch.jit.is_scripting():
+        if not (index.is_cuda and _torch.cuda.is_current_stream_capturing()):
+            _raise_unsupported(index, atomic_numbers)
+    elif not index.is_cuda:
+        _raise_unsupported(index, atomic_numbers)
+
+
 def _preprocess_coordinates(
     atomic_numbers: _torch.Tensor,
     charges_mm: _torch.Tensor,

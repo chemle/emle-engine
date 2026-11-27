@@ -457,7 +457,7 @@ def test_mace_node_attrs(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
 
     func = torch.jit.script(_get_node_attrs) if script else _get_node_attrs
     node_attrs = func(
-        atomic_numbers, model._z_to_index, model._num_elements, torch.float32
+        atomic_numbers, model._z_to_index, model._num_elements, torch.float32, False
     )
     assert torch.equal(node_attrs.cpu(), expected.to(torch.float32))
 
@@ -1509,6 +1509,25 @@ def test_ani2x_capturable(
     for a, b in zip(*results):
         assert torch.allclose(a, b, rtol=0.0, atol=atol)
         assert torch.isfinite(b).all()
+
+
+@pytest.mark.parametrize("script", [False, True])
+def test_ani2x_capturable_elements(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the capturable ANI2xEMLE path rejects unsupported elements.
+    """
+    if script and torch.device(device).type == "cuda":
+        pytest.skip("Elements aren't checked by scripted capturable models on CUDA")
+
+    model = ANI2xEMLE(dense_aev=True, device=device)
+    if script:
+        model = torch.jit.script(model)
+
+    # Sodium isn't supported by ANI2x.
+    unsupported = atomic_numbers.clone()
+    unsupported[0] = 11
+    with pytest.raises((ValueError, torch.jit.Error), match="does not support"):
+        model(unsupported, charges_mm, xyz_qm, xyz_mm)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")

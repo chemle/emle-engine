@@ -15,7 +15,7 @@ import torch as _torch
 from typing import Dict, List, Optional, Tuple
 
 from ._emle import EMLE as _EMLE
-from ._utils import _apply_cutoff, _get_neighbor_pairs
+from ._utils import _apply_cutoff, _check_elements, _get_neighbor_pairs
 
 from torch import Tensor
 
@@ -121,22 +121,12 @@ def _get_all_pairs(
     return edge_index, shifts
 
 
-def _check_elements(index: Tensor):
-    """
-    Raise an error if any of the element indices are invalid.
-
-    Parameters
-    ----------
-
-    index: torch.Tensor (N_ATOMS,)
-        Indices of the QM elements in the MACE model, -1 if unsupported.
-    """
-    if bool((index < 0).any()):
-        raise ValueError("The MACE model does not support all of the QM elements")
-
-
 def _get_node_attrs(
-    atomic_numbers: Tensor, z_to_index: Tensor, num_elements: int, dtype: _torch.dtype
+    atomic_numbers: Tensor,
+    z_to_index: Tensor,
+    num_elements: int,
+    dtype: _torch.dtype,
+    capturable: bool,
 ) -> Tensor:
     """
     Get the one-hot node attributes for the MACE model, on the device.
@@ -156,6 +146,10 @@ def _get_node_attrs(
     dtype: torch.dtype
         The data type of the node attributes.
 
+    capturable: bool
+        Whether the model can be captured in a CUDA graph, in which case the
+        check for unsupported elements is skipped where it needs a host sync.
+
     Returns
     -------
 
@@ -163,13 +157,7 @@ def _get_node_attrs(
         The node attributes.
     """
     index = z_to_index[atomic_numbers]
-
-    # Raising needs a host sync, which isn't allowed in a CUDA graph.
-    if not _torch.jit.is_scripting():
-        if not (index.is_cuda and _torch.cuda.is_current_stream_capturing()):
-            _check_elements(index)
-    elif not index.is_cuda:
-        _check_elements(index)
+    _check_elements(index, atomic_numbers, capturable)
 
     elements = _torch.arange(num_elements, device=index.device)
     return (index.unsqueeze(-1) == elements).to(dtype)
@@ -673,7 +661,11 @@ class MACEEMLE(_torch.nn.Module):
                 cell_i = cell_i.to(self._dtype).to(device)
 
             node_attrs = _get_node_attrs(
-                atomic_numbers[i], self._z_to_index, self._num_elements, self._dtype
+                atomic_numbers[i],
+                self._z_to_index,
+                self._num_elements,
+                self._dtype,
+                self._dense_graph,
             )
 
             positions = xyz_qm[i].to(self._dtype)
@@ -1293,7 +1285,11 @@ class MACEEMLEJoint(_torch.nn.Module):
                 cell_i = cell_i.to(self._dtype).to(device)
 
             node_attrs = _get_node_attrs(
-                atomic_numbers[i], self._z_to_index, self._num_elements, self._dtype
+                atomic_numbers[i],
+                self._z_to_index,
+                self._num_elements,
+                self._dtype,
+                self._dense_graph,
             )
 
             positions = xyz_qm[i].to(self._dtype)

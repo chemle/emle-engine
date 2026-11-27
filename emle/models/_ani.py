@@ -15,7 +15,7 @@ from torch import Tensor
 from typing import Optional, Tuple
 
 from ._emle import EMLE as _EMLE
-from ._utils import _apply_cutoff
+from ._utils import _apply_cutoff, _check_elements
 from . import _patches
 from ._emle_aev_computer import _cuaev_available
 
@@ -558,6 +558,7 @@ class ANI2xEMLE(_torch.nn.Module):
         # Get the in vacuo energy and the AEVs.
         if self._capturable:
             elem_idxs = self._elem_idx_map[atomic_numbers]
+            _check_elements(elem_idxs, atomic_numbers, True)
             aev = self._aev_computer._compute_aev(elem_idxs, xyz_qm)
             E_vac = self._networks(elem_idxs, aev) + self._ani2x._energy_shifter(
                 elem_idxs, False
