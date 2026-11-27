@@ -5,6 +5,7 @@ Changelog
 -----------------------------------------------------------------------------
 
 * Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
+* Allow `EMLE` and `ANI2xEMLE` to be captured in a CUDA graph with pre-processing enabled, and add `dense_aev` and `use_fused_ops` options to `ANI2xEMLE`, which evaluate the ANI2x model with fixed shapes [#116](https://github.com/chemle/emle-engine/pull/116).
 
 [2.0.3](https://github.com/chemle/emle-engine/compare/v2.0.2...v2.0.3) - Nov 2026
 -----------------------------------------------------------------------------

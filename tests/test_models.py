@@ -1062,6 +1062,110 @@ def test_emle_cuda_graph(
         assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
 
 
+@pytest.mark.parametrize("use_fused_ops", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_ani2x_capturable(
+    use_fused_ops, dtype, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that the capturable in vacuo path of ANI2xEMLE, with dense AEVs or
+    the fused operators, gives the same energies and gradients as TorchANI.
+    """
+    if use_fused_ops:
+        _require_fused_ops("cpu")
+    reference = torch.jit.script(ANI2xEMLE(dtype=dtype))
+    model = torch.jit.script(
+        ANI2xEMLE(dtype=dtype, dense_aev=not use_fused_ops, use_fused_ops=use_fused_ops)
+    )
+
+    atol = 1e-5 if dtype == torch.float32 else 1e-10
+
+    # A batch of two configurations.
+    z = atomic_numbers.unsqueeze(0).repeat(2, 1)
+    q = charges_mm.to(dtype).unsqueeze(0).repeat(2, 1)
+    x = xyz_qm.detach().to(dtype).unsqueeze(0).repeat(2, 1, 1)
+    x[1] += 0.01 * torch.randn_like(x[1])
+    y = xyz_mm.detach().to(dtype).unsqueeze(0).repeat(2, 1, 1)
+
+    results = []
+    for m in (reference, model):
+        x_m = x.clone().requires_grad_(True)
+        y_m = y.clone().requires_grad_(True)
+        energy = m(z, q, x_m, y_m)
+        results.append((energy,) + torch.autograd.grad(energy.sum(), (x_m, y_m)))
+    for a, b in zip(*results):
+        assert torch.allclose(a, b, rtol=0.0, atol=atol)
+
+    # Padding in the second configuration.
+    z[1, -4:] = -1
+    assert torch.allclose(reference(z, q, x, y), model(z, q, x, y), rtol=0.0, atol=atol)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.parametrize("use_fused_ops", [False, True])
+@pytest.mark.parametrize("preprocess", [False, True])
+def test_ani2x_cuda_graph(
+    use_fused_ops, preprocess, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that a TorchScript ANI2xEMLE model with dense AEVs, or with the
+    fused operators, can be captured in a CUDA graph, and that replaying the
+    graph for new coordinates gives the same energy and forces as the
+    standard model.
+    """
+    if use_fused_ops:
+        _require_fused_ops("cuda")
+    device = torch.device("cuda")
+    z = atomic_numbers.to(device)
+    q = charges_mm.to(device)
+    cutoff = 6.0 if preprocess else None
+    cell = None
+    if preprocess:
+        cell = 30.0 * torch.eye(3, dtype=xyz_qm.dtype, device=device)
+    reference = ANI2xEMLE(device=device, cutoff=cutoff)
+    model = torch.jit.script(
+        ANI2xEMLE(
+            device=device,
+            cutoff=cutoff,
+            dense_aev=not use_fused_ops,
+            use_fused_ops=use_fused_ops,
+        )
+    )
+
+    x = xyz_qm.detach().clone().to(device).requires_grad_(True)
+    y = xyz_mm.detach().clone().to(device).requires_grad_(True)
+
+    def step():
+        energy = model(z, q, x, y, cell, 0, preprocess, preprocess).sum()
+        return (energy,) + torch.autograd.grad(energy, (x, y))
+
+    # Warm up on a side stream, as required before capture.
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            step()
+    torch.cuda.current_stream().wait_stream(stream)
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = step()
+
+    # Replay with displaced coordinates.
+    with torch.no_grad():
+        x.add_(0.01)
+        y.sub_(0.01)
+    graph.replay()
+
+    x_ref = x.detach().clone().requires_grad_(True)
+    y_ref = y.detach().clone().requires_grad_(True)
+    energy = reference(z, q, x_ref, y_ref, cell, 0, preprocess, preprocess)
+    energy = energy.sum()
+    expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref))
+    for a, b in zip(outputs, expected):
+        assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
+
+
 @pytest.mark.parametrize("method", ["electrostatic", "mechanical", "nonpol"])
 @pytest.mark.parametrize("alpha_mode", ["fixed", "flexible"])
 @pytest.mark.parametrize(
