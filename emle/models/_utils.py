@@ -89,7 +89,8 @@ def _minimum_image(
     """
     if cell is None:
         return delta
-    frac = _torch.matmul(delta, _torch.linalg.inv(cell))
+    # inv_ex avoids a host sync, so the model can be captured in a CUDA graph.
+    frac = _torch.matmul(delta, _torch.linalg.inv_ex(cell)[0])
     frac = frac - _torch.round(frac)
     return _torch.matmul(frac, cell)
 

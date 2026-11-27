@@ -1000,7 +1000,10 @@ def _require_fused_ops(device):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 @pytest.mark.parametrize("use_fused_ops", [False, True])
-def test_emle_cuda_graph(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+@pytest.mark.parametrize("preprocess", [False, True])
+def test_emle_cuda_graph(
+    use_fused_ops, preprocess, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
     """
     Check that a TorchScript EMLE model with dense AEVs, or with the fused
     operators, can be captured in a CUDA graph, and that replaying the graph
@@ -1011,10 +1014,15 @@ def test_emle_cuda_graph(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, xyz_
     device = torch.device("cuda")
     z = atomic_numbers.to(device)
     q = charges_mm.to(device)
-    reference = EMLE(device=device)
+    cutoff = 6.0 if preprocess else None
+    cell = None
+    if preprocess:
+        cell = 30.0 * torch.eye(3, dtype=xyz_qm.dtype, device=device)
+    reference = EMLE(device=device, cutoff=cutoff)
     model = torch.jit.script(
         EMLE(
             device=device,
+            cutoff=cutoff,
             dense_aev=not use_fused_ops,
             use_fused_ops=use_fused_ops,
         )
@@ -1024,7 +1032,7 @@ def test_emle_cuda_graph(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, xyz_
     y = xyz_mm.detach().clone().to(device).requires_grad_(True)
 
     def step():
-        energy = model(z, q, x, y).sum()
+        energy = model(z, q, x, y, cell, 0, None, preprocess, preprocess).sum()
         return (energy,) + torch.autograd.grad(energy, (x, y))
 
     # Warm up on a side stream, as required before capture.
@@ -1047,7 +1055,8 @@ def test_emle_cuda_graph(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, xyz_
 
     x_ref = x.detach().clone().requires_grad_(True)
     y_ref = y.detach().clone().requires_grad_(True)
-    energy = reference(z, q, x_ref, y_ref).sum()
+    energy = reference(z, q, x_ref, y_ref, cell, 0, None, preprocess, preprocess)
+    energy = energy.sum()
     expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref))
     for a, b in zip(outputs, expected):
         assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
