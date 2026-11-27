@@ -545,6 +545,9 @@ class EMLE(_torch.nn.Module):
         # Convert coordinates to Bohr.
         xyz_qm_bohr = self._xyz_qm * ANGSTROM_TO_BOHR
         xyz_mm_bohr = self._xyz_mm * ANGSTROM_TO_BOHR
+        cell_bohr = (
+            None if cell is None else cell.to(xyz_qm_bohr.dtype) * ANGSTROM_TO_BOHR
+        )
 
         # Compute the static energy.
         if self._method == "mm":
@@ -566,6 +569,17 @@ class EMLE(_torch.nn.Module):
                 # Static energy, induced fields and the field of the MM charges
                 # from one fused pass over the QM/MM pairs; the induced energy
                 # is -0.5 mu . F0, with mu = A_thole^-1 fields.
+                # A zero cell and inverse disable the minimum image.
+                if cell_bohr is None:
+                    cell_fused = _torch.zeros(
+                        (batch_size, 3, 3),
+                        dtype=xyz_qm_bohr.dtype,
+                        device=xyz_qm_bohr.device,
+                    )
+                    inv_cell_fused = cell_fused
+                else:
+                    cell_fused = cell_bohr
+                    inv_cell_fused = _torch.linalg.inv_ex(cell_bohr)[0]
                 E_static, fields, F0 = _torch.ops.emle.electrostatics(
                     xyz_qm_bohr,
                     xyz_mm_bohr,
@@ -574,6 +588,8 @@ class EMLE(_torch.nn.Module):
                     q_core,
                     q_val,
                     self._atomic_numbers > 0,
+                    cell_fused,
+                    inv_cell_fused,
                 )
                 if self._method == "electrostatic":
                     mu_ind = self._emle_base._solve(
@@ -586,7 +602,6 @@ class EMLE(_torch.nn.Module):
                     E_ind = _torch.zeros_like(E_static)
                 return _torch.stack((E_static, E_ind), dim=0)
 
-        cell_bohr = None if cell is None else cell * ANGSTROM_TO_BOHR
         mesh_data = self._emle_base._get_mesh_data(
             xyz_qm_bohr, xyz_mm_bohr, s, mask, cell_bohr
         )

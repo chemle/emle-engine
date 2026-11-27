@@ -1441,8 +1441,8 @@ def test_ani2x_cuda_graph(
 def test_emle_fused_ops(device, alpha_mode, method):
     """
     Check that a TorchScript EMLE model using the fused operators gives the
-    same energies and gradients as the standard model (float64), and finite
-    gradients for a zero-padded batch.
+    same energies and gradients as the standard model (float64), with and
+    without a periodic cell, and finite gradients for a zero-padded batch.
     """
     _require_fused_ops(device)
     device = torch.device(device)
@@ -1471,11 +1471,11 @@ def test_emle_fused_ops(device, alpha_mode, method):
     reference = EMLE(**kwargs)
     model = torch.jit.script(EMLE(use_fused_ops=True, **kwargs))
 
-    def run(m):
+    def run(m, cell=None):
         x = xyz_qm.clone().requires_grad_(True)
         y = xyz_mm.clone().requires_grad_(True)
         q = charges_mm.clone().requires_grad_(True)
-        energy = m(atomic_numbers, q, x, y)
+        energy = m(atomic_numbers, q, x, y, cell)
         weights = torch.tensor([[1.3], [0.7]], dtype=torch.float64, device=device)
         grads = torch.autograd.grad((energy * weights).sum(), (x, y, q))
         return (energy,) + grads
@@ -1485,6 +1485,19 @@ def test_emle_fused_ops(device, alpha_mode, method):
     for a, b in zip(result, expected):
         assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
         assert torch.isfinite(a).all()
+
+    # A triclinic cell small enough for the minimum image to change the result.
+    cell = torch.tensor(
+        [[14.0, 0.0, 0.0], [3.0, 14.0, 0.0], [2.0, 3.0, 14.0]],
+        dtype=torch.float64,
+        device=device,
+    )
+    expected_pbc = run(reference, cell)
+    result_pbc = run(model, cell)
+    for a, b in zip(result_pbc, expected_pbc):
+        assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
+        assert torch.isfinite(a).all()
+    assert not torch.allclose(result_pbc[0], result[0])
 
     # Padding the MM region with zero charges at the origin, as Sire does,
     # changes nothing.

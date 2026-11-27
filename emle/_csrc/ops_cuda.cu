@@ -20,6 +20,14 @@ template <typename T> __device__ __forceinline__ T dexp(T x);
 template <> __device__ __forceinline__ float dexp<float>(float x) { return expf(x); }
 template <> __device__ __forceinline__ double dexp<double>(double x) { return exp(x); }
 
+// Minimum image of d, with d -= round(d C^-1) C, which is a no-op for a zero cell.
+template <typename T>
+__device__ __forceinline__ void min_image(T* d, const T* __restrict__ C, const T* __restrict__ I) {
+  T n[3];
+  for (int k = 0; k < 3; ++k) n[k] = rint(d[0] * I[k] + d[1] * I[3 + k] + d[2] * I[6 + k]);
+  for (int j = 0; j < 3; ++j) d[j] -= n[0] * C[j] + n[1] * C[3 + j] + n[2] * C[6 + j];
+}
+
 template <typename T, int NV>
 __device__ void block_reduce(T (&v)[NV], T* sh) {
   // sh: blockDim.x * NV
@@ -38,8 +46,8 @@ __device__ void block_reduce(T (&v)[NV], T* sh) {
 template <typename T>
 __global__ void fwd_kernel(const T* __restrict__ xq, const T* __restrict__ xm, const T* __restrict__ q,
                            const T* __restrict__ s, const T* __restrict__ qc, const T* __restrict__ qv,
-                           const bool* __restrict__ mask, int N, int M,
-                           T* __restrict__ e_rows, T* __restrict__ fields, T* __restrict__ F0) {
+                           const bool* __restrict__ mask, const T* __restrict__ cell, const T* __restrict__ inv_cell,
+                           int N, int M, T* __restrict__ e_rows, T* __restrict__ fields, T* __restrict__ F0) {
   extern __shared__ unsigned char smem[];
   T* sh = reinterpret_cast<T*>(smem);
   const int bn = blockIdx.x, b = bn / N;
@@ -47,9 +55,13 @@ __global__ void fwd_kernel(const T* __restrict__ xq, const T* __restrict__ xm, c
   if (mask[bn]) {
     const T sn = s[bn], qcn = qc[bn], qvn = qv[bn];
     const T x0 = xq[bn * 3], x1 = xq[bn * 3 + 1], x2 = xq[bn * 3 + 2];
+    const T* C = cell + b * 9;
+    const T* I = inv_cell + b * 9;
     for (int m = threadIdx.x; m < M; m += blockDim.x) {
       const int bm = b * M + m;
-      const T d0 = xm[bm * 3] - x0, d1 = xm[bm * 3 + 1] - x1, d2 = xm[bm * 3 + 2] - x2;
+      T d[3] = {xm[bm * 3] - x0, xm[bm * 3 + 1] - x1, xm[bm * 3 + 2] - x2};
+      min_image<T>(d, C, I);
+      const T d0 = d[0], d1 = d[1], d2 = d[2];
       const T r = sqrt(d0 * d0 + d1 * d1 + d2 * d2);
       const T qm = q[bm];
       const T R = T(1) / (r + T(EPS));
@@ -110,7 +122,8 @@ __device__ __forceinline__ void pair_grad(T d0, T d1, T d2, T qm, T sn, T qcn, T
 template <typename T>
 __global__ void bwd_qm_kernel(const T* __restrict__ xq, const T* __restrict__ xm, const T* __restrict__ q,
                               const T* __restrict__ s, const T* __restrict__ qc, const T* __restrict__ qv,
-                              const bool* __restrict__ mask, const T* __restrict__ gE, const T* __restrict__ gF,
+                              const bool* __restrict__ mask, const T* __restrict__ cell,
+                              const T* __restrict__ inv_cell, const T* __restrict__ gE, const T* __restrict__ gF,
                               const T* __restrict__ gF0, int N, int M, T* g_xq, T* g_s, T* g_qc, T* g_qv) {
   extern __shared__ unsigned char smem[];
   T* sh = reinterpret_cast<T*>(smem);
@@ -121,11 +134,14 @@ __global__ void bwd_qm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
     const T gf[3] = {gF[bn * 3], gF[bn * 3 + 1], gF[bn * 3 + 2]};
     const T gf0[3] = {gF0[bn * 3], gF0[bn * 3 + 1], gF0[bn * 3 + 2]};
     const T x0 = xq[bn * 3], x1 = xq[bn * 3 + 1], x2 = xq[bn * 3 + 2];
+    const T* C = cell + b * 9;
+    const T* I = inv_cell + b * 9;
     for (int m = threadIdx.x; m < M; m += blockDim.x) {
       const int bm = b * M + m;
       T dd[3], dq, ds, dqc, dqv;
-      pair_grad<T>(xm[bm * 3] - x0, xm[bm * 3 + 1] - x1, xm[bm * 3 + 2] - x2, q[bm], sn, qcn, qvn, ge, gf, gf0,
-                   dd, dq, ds, dqc, dqv);
+      T d[3] = {xm[bm * 3] - x0, xm[bm * 3 + 1] - x1, xm[bm * 3 + 2] - x2};
+      min_image<T>(d, C, I);
+      pair_grad<T>(d[0], d[1], d[2], q[bm], sn, qcn, qvn, ge, gf, gf0, dd, dq, ds, dqc, dqv);
       v[0] -= dd[0]; v[1] -= dd[1]; v[2] -= dd[2];
       v[3] += ds; v[4] += dqc; v[5] += dqv;
     }
@@ -141,21 +157,25 @@ __global__ void bwd_qm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
 template <typename T>
 __global__ void bwd_mm_kernel(const T* __restrict__ xq, const T* __restrict__ xm, const T* __restrict__ q,
                               const T* __restrict__ s, const T* __restrict__ qc, const T* __restrict__ qv,
-                              const bool* __restrict__ mask, const T* __restrict__ gE, const T* __restrict__ gF,
+                              const bool* __restrict__ mask, const T* __restrict__ cell,
+                              const T* __restrict__ inv_cell, const T* __restrict__ gE, const T* __restrict__ gF,
                               const T* __restrict__ gF0, int B, int N, int M, T* g_xm, T* g_q) {
   const int bm = blockIdx.x * blockDim.x + threadIdx.x;
   if (bm >= B * M) return;
   const int b = bm / M;
   const T y0 = xm[bm * 3], y1 = xm[bm * 3 + 1], y2 = xm[bm * 3 + 2], qm = q[bm], ge = gE[b];
   T a[4] = {0, 0, 0, 0};
+  const T* C = cell + b * 9;
+  const T* I = inv_cell + b * 9;
   for (int n = 0; n < N; ++n) {
     const int bn = b * N + n;
     if (!mask[bn]) continue;
     const T gf[3] = {gF[bn * 3], gF[bn * 3 + 1], gF[bn * 3 + 2]};
     const T gf0[3] = {gF0[bn * 3], gF0[bn * 3 + 1], gF0[bn * 3 + 2]};
     T dd[3], dq, ds, dqc, dqv;
-    pair_grad<T>(y0 - xq[bn * 3], y1 - xq[bn * 3 + 1], y2 - xq[bn * 3 + 2], qm, s[bn], qc[bn], qv[bn], ge, gf, gf0,
-                 dd, dq, ds, dqc, dqv);
+    T d[3] = {y0 - xq[bn * 3], y1 - xq[bn * 3 + 1], y2 - xq[bn * 3 + 2]};
+    min_image<T>(d, C, I);
+    pair_grad<T>(d[0], d[1], d[2], qm, s[bn], qc[bn], qv[bn], ge, gf, gf0, dd, dq, ds, dqc, dqv);
     a[0] += dd[0]; a[1] += dd[1]; a[2] += dd[2]; a[3] += dq;
   }
   for (int k = 0; k < 3; ++k) g_xm[bm * 3 + k] = a[k];
@@ -165,7 +185,8 @@ __global__ void bwd_mm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
 static const int THREADS = 256;
 
 std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
-                                         const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in) {
+                                         const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in,
+                                         const torch::Tensor& cell_in, const torch::Tensor& inv_cell_in) {
   torch::Tensor xq = xq_in;
   torch::Tensor xm = xm_in;
   torch::Tensor q = q_in;
@@ -173,6 +194,8 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(
   torch::Tensor qc = qc_in;
   torch::Tensor qv = qv_in;
   torch::Tensor mask = mask_in;
+  torch::Tensor cell = cell_in.contiguous();
+  torch::Tensor inv_cell = inv_cell_in.contiguous();
   const c10::cuda::CUDAGuard guard(xq.device());
   xq = xq.contiguous(); xm = xm.contiguous(); q = q.contiguous(); s = s.contiguous();
   qc = qc.contiguous(); qv = qv.contiguous(); mask = mask.contiguous();
@@ -183,8 +206,8 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(
   AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "fused_forward_cuda", [&] {
     fwd_kernel<scalar_t><<<B * N, THREADS, THREADS * 7 * sizeof(scalar_t), stream>>>(
         xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
-        qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), N, M,
-        e_rows.data_ptr<scalar_t>(), fields.data_ptr<scalar_t>(), F0.data_ptr<scalar_t>());
+        qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), cell.data_ptr<scalar_t>(),
+        inv_cell.data_ptr<scalar_t>(), N, M, e_rows.data_ptr<scalar_t>(), fields.data_ptr<scalar_t>(), F0.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
   });
   return {e_rows.sum(1), fields, F0};
@@ -192,6 +215,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(
 
 std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_bwd_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
                                           const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in,
+                                          const torch::Tensor& cell_in, const torch::Tensor& inv_cell_in,
                                           const torch::Tensor& gE_in, const torch::Tensor& gF_in, const torch::Tensor& gF0_in) {
   torch::Tensor xq = xq_in;
   torch::Tensor xm = xm_in;
@@ -200,6 +224,8 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   torch::Tensor qc = qc_in;
   torch::Tensor qv = qv_in;
   torch::Tensor mask = mask_in;
+  torch::Tensor cell = cell_in.contiguous();
+  torch::Tensor inv_cell = inv_cell_in.contiguous();
   torch::Tensor gE = gE_in;
   torch::Tensor gF = gF_in;
   torch::Tensor gF0 = gF0_in;
@@ -214,15 +240,15 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "fused_backward_cuda", [&] {
     bwd_qm_kernel<scalar_t><<<B * N, THREADS, THREADS * 6 * sizeof(scalar_t), stream>>>(
         xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
-        qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), gE.data_ptr<scalar_t>(),
-        gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), N, M, g_xq.data_ptr<scalar_t>(),
+        qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), cell.data_ptr<scalar_t>(),
+        inv_cell.data_ptr<scalar_t>(), gE.data_ptr<scalar_t>(), gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), N, M, g_xq.data_ptr<scalar_t>(),
         g_s.data_ptr<scalar_t>(), g_qc.data_ptr<scalar_t>(), g_qv.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     const int blocks = (B * M + THREADS - 1) / THREADS;
     bwd_mm_kernel<scalar_t><<<blocks, THREADS, 0, stream>>>(
         xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
-        qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), gE.data_ptr<scalar_t>(),
-        gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), B, N, M, g_xm.data_ptr<scalar_t>(), g_q.data_ptr<scalar_t>());
+        qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), cell.data_ptr<scalar_t>(),
+        inv_cell.data_ptr<scalar_t>(), gE.data_ptr<scalar_t>(), gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), B, N, M, g_xm.data_ptr<scalar_t>(), g_q.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
   });
   return {g_xq, g_xm, g_q, g_s, g_qc, g_qv};
