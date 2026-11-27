@@ -253,8 +253,8 @@ class ANI2xEMLE(_torch.nn.Module):
 
         switch_width: float
             The fraction of 'cutoff' over which the switching function (if
-            requested) scales the MM charges smoothly to zero, i.e. the
-            switching region is [(1 - switch_width) * cutoff, cutoff].
+            requested) scales each QM/MM interaction smoothly to zero, i.e.
+            the switching region is [(1 - switch_width) * cutoff, cutoff].
 
         dense_aev: bool
             Whether to compute the AEVs with a dense implementation (all atom
@@ -529,9 +529,9 @@ class ANI2xEMLE(_torch.nn.Module):
             created.
 
         use_switching_function: bool
-            Whether to scale the MM charges using a smooth switching
-            function. Requires 'cutoff' to have been set when the model was
-            created.
+            Whether to scale each QM/MM interaction by a smooth switching
+            function of the distance between the pair. Requires 'cutoff' to
+            have been set when the model was created.
 
         Returns
         -------
@@ -554,7 +554,6 @@ class ANI2xEMLE(_torch.nn.Module):
             xyz_mm,
             cell,
             self._cutoff,
-            self._switch_width,
             preprocess,
             use_switching_function,
         )
@@ -587,7 +586,17 @@ class ANI2xEMLE(_torch.nn.Module):
         self._emle._emle_base._emle_aev_computer._aev = aev
 
         # Get the EMLE energy components.
-        E_emle = self._emle(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, qm_charge)
+        E_emle = self._emle(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            qm_charge,
+            None,
+            False,
+            use_switching_function,
+        )
 
         # Return the ANI2x and EMLE energy components.
         return _torch.stack((E_vac, E_emle[0], E_emle[1]))

@@ -105,8 +105,8 @@ class EMLE(_torch.nn.Module):
 
         switch_width: float
             The fraction of 'cutoff' over which the switching function (if
-            requested) scales the MM charges smoothly to zero, i.e. the
-            switching region is [(1 - switch_width) * cutoff, cutoff].
+            requested) scales each QM/MM interaction smoothly to zero, i.e.
+            the switching region is [(1 - switch_width) * cutoff, cutoff].
 
         device: torch.device
             The device on which to run the model.
@@ -450,9 +450,9 @@ class EMLE(_torch.nn.Module):
             re-imaging is performed, and only the cutoff is applied.
 
         use_switching_function: bool
-            Whether to scale the MM charges using a smooth switching
-            function.
-            Requires 'cutoff' to have been set when the model was created.
+            Whether to scale each QM/MM interaction by a smooth switching
+            function of the distance between the pair. Requires 'cutoff' to
+            have been set when the model was created.
 
         Returns
         -------
@@ -493,7 +493,6 @@ class EMLE(_torch.nn.Module):
             self._xyz_mm,
             cell,
             self._cutoff,
-            self._switch_width,
             preprocess,
             use_switching_function,
         )
@@ -565,7 +564,7 @@ class EMLE(_torch.nn.Module):
                 q_core, dtype=self._charges_mm.dtype, device=self._device
             )
 
-        if self._use_fused_ops:
+        if self._use_fused_ops and not use_switching_function:
             if mu is None:
                 # Static energy, induced fields and the field of the MM charges
                 # from one fused pass over the QM/MM pairs; the induced energy
@@ -603,8 +602,17 @@ class EMLE(_torch.nn.Module):
                     E_ind = _torch.zeros_like(E_static)
                 return _torch.stack((E_static, E_ind), dim=0)
 
+        cutoff_bohr: Optional[float] = None
+        if use_switching_function and self._cutoff is not None:
+            cutoff_bohr = self._cutoff * ANGSTROM_TO_BOHR
         mesh_data = self._emle_base._get_mesh_data(
-            xyz_qm_bohr, xyz_mm_bohr, s, mask, cell_bohr
+            xyz_qm_bohr,
+            xyz_mm_bohr,
+            s,
+            mask,
+            cell_bohr,
+            cutoff_bohr,
+            self._switch_width,
         )
         E_static = self._emle_base.get_static_energy(
             q_core, q_val, self._charges_mm, mesh_data, mu

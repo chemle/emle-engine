@@ -48,21 +48,23 @@ when creating the model, and pass ``preprocess=True`` when calling it:
 The pre-processing makes the QM region whole, re-images the MM atoms about
 the centre of the QM region, and zeroes the charges of MM atoms further than
 ``cutoff`` from the nearest QM atom. The same coordinates are used by the in
-vacuo and embedding models. With ``use_switching_function=True``, the
-remaining MM charges are also scaled smoothly to zero over the last
-``switch_width`` fraction of the cutoff.
+vacuo and embedding models. With ``use_switching_function=True``, each
+QM/MM interaction is also scaled smoothly to zero over the last
+``switch_width`` fraction of the cutoff, using the distance between the
+pair. This keeps the energy continuous when an MM atom moves across the
+cutoff of any QM atom.
 
 ``cell`` holds the cell vectors as rows, in Angstrom, with shape (3, 3) or
 (BATCH, 3, 3). If it is ``None`` the system is treated as non-periodic. For
 periodic systems the QM/MM interactions use the minimum image of each QM/MM
 pair, so half the smallest perpendicular width of the cell must exceed the
 cutoff. An error is raised if it doesn't, although this check is skipped
-for TorchScript models and inside a CUDA graph.
+for TorchScript models on GPUs, and inside a CUDA graph.
 
 To use your own cutoff, e.g. one set by the simulation engine, apply the same
 pre-processing with :func:`emle.models.preprocess` and call the model with
-``preprocess=False``. The model then doesn't need to be created with a
-cutoff:
+``preprocess=False``. The model then only needs to be created with a cutoff
+for the switching function:
 
 .. code-block:: python
 
@@ -75,7 +77,9 @@ cutoff:
     )
     energy = model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell=cell)
 
-Pass ``cell`` to the model as well, so that it uses the minimum image.
+Pass ``cell`` to the model as well, so that it uses the minimum image. To
+switch the interactions, create the model with the same ``cutoff`` and call
+it with ``use_switching_function=True``.
 
 CUDA graphs
 -----------

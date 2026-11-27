@@ -91,8 +91,8 @@ class DeePMDEMLE(_torch.nn.Module):
 
         switch_width: float
             The fraction of 'cutoff' over which the switching function (if
-            requested) scales the MM charges smoothly to zero, i.e. the
-            switching region is [(1 - switch_width) * cutoff, cutoff].
+            requested) scales each QM/MM interaction smoothly to zero, i.e.
+            the switching region is [(1 - switch_width) * cutoff, cutoff].
 
         device: torch.device
             The device on which to run the model.
@@ -357,9 +357,9 @@ class DeePMDEMLE(_torch.nn.Module):
             created.
 
         use_switching_function: bool
-            Whether to scale the MM charges using a smooth switching
-            function. Requires 'cutoff' to have been set when the model was
-            created.
+            Whether to scale each QM/MM interaction by a smooth switching
+            function of the distance between the pair. Requires 'cutoff' to
+            have been set when the model was created.
 
         Returns
         -------
@@ -387,7 +387,6 @@ class DeePMDEMLE(_torch.nn.Module):
             xyz_mm,
             cell,
             self._cutoff,
-            self._switch_width,
             preprocess,
             use_switching_function,
         )
@@ -454,6 +453,16 @@ class DeePMDEMLE(_torch.nn.Module):
             zeros = _torch.zeros(num_batches, dtype=self._dtype, device=device)
             return _torch.stack((E_vac, zeros, zeros))
 
-        E_emle = self._emle(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, qm_charge)
+        E_emle = self._emle(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            qm_charge,
+            None,
+            False,
+            use_switching_function,
+        )
 
         return _torch.stack((E_vac, E_emle[0], E_emle[1]))

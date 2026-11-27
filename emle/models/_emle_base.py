@@ -17,7 +17,7 @@ from typing import Tuple, Optional
 
 import torchani as _torchani
 
-from ._utils import _minimum_image, _sanitize_alpha_mode
+from ._utils import _minimum_image, _sanitize_alpha_mode, _switching_function
 
 
 class EMLEBase(_torch.nn.Module):
@@ -774,7 +774,7 @@ class EMLEBase(_torch.nn.Module):
         q_core: Tensor,
         q_val: Tensor,
         charges_mm: Tensor,
-        mesh_data: Tuple[Tensor, Tensor, Tensor],
+        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         mu: Optional[Tensor] = None,
     ) -> Tensor:
         """
@@ -818,7 +818,7 @@ class EMLEBase(_torch.nn.Module):
         A_thole: Tensor,
         charges_mm: Tensor,
         s: Tensor,
-        mesh_data: Tuple[Tensor, Tensor, Tensor],
+        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         mask: Tensor,
     ) -> Tensor:
         """
@@ -855,7 +855,7 @@ class EMLEBase(_torch.nn.Module):
     @staticmethod
     def _get_mu_ind(
         A: Tensor,
-        mesh_data: Tuple[Tensor, Tensor, Tensor],
+        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         q: Tensor,
         s: Tensor,
         mask: Tensor,
@@ -892,7 +892,7 @@ class EMLEBase(_torch.nn.Module):
         """
 
         # Padding atoms get unit distances and widths to keep gradients finite.
-        r = 1.0 / _torch.where(mask, mesh_data[0], 1.0)
+        r = _torch.where(mask, mesh_data[3], 1.0)
         s = _torch.where(mask, s.unsqueeze(2), 1.0)
         f1 = _torch.where(mask, EMLEBase._get_f1_slater(r, s * 2.0), 0.0)
         # Combine the scalar weights first, so the (N_BATCH, N_QM_ATOMS,
@@ -984,7 +984,9 @@ class EMLEBase(_torch.nn.Module):
         s: Tensor,
         mask: Tensor,
         cell: Optional[Tensor] = None,
-    ) -> Tuple[Tensor, Tensor, Tensor]:
+        cutoff: Optional[float] = None,
+        switch_width: float = 0.2,
+    ) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
         """
         Internal method, calculates mesh_data object.
 
@@ -1007,11 +1009,21 @@ class EMLEBase(_torch.nn.Module):
             The simulation cell vectors, in the same units as the positions.
             If not None, the minimum image displacements are used.
 
+        cutoff: Optional[float]
+            The QM/MM cutoff distance, in the same units as the positions. If
+            not None, each QM/MM interaction is scaled by a switching function
+            of the distance between the pair.
+
+        switch_width: float
+            The fraction of 'cutoff' over which the switching function is
+            applied.
+
         Returns
         -------
 
-        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
-            Tuple of mesh data objects.
+        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+            The inverse distances, the Slater T0 tensor and the T1 tensor,
+            scaled by the switching function, and the distances.
         """
         rr = xyz_mesh.unsqueeze(1) - xyz.unsqueeze(2)
         if cell is not None:
@@ -1025,12 +1037,15 @@ class EMLEBase(_torch.nn.Module):
         r_inv = _torch.where(mask, 1.0 / (r + 1e-10), 0.0)
         s = _torch.where(mask, s.unsqueeze(2), 1.0)
         T0_slater = _torch.where(mask, EMLEBase._get_T0_slater(r, s), 0.0)
+        T1 = rr * (-(r_inv**3)).unsqueeze(-1)
 
-        return (
-            r_inv,
-            T0_slater,
-            rr * (-(r_inv**3)).unsqueeze(-1),
-        )
+        if cutoff is not None:
+            switch = _switching_function(r, cutoff, switch_width)
+            r_inv = r_inv * switch
+            T0_slater = T0_slater * switch
+            T1 = T1 * switch.unsqueeze(-1)
+
+        return r_inv, T0_slater, T1, r
 
     @staticmethod
     def _get_f1_slater(r: Tensor, s: Tensor) -> Tensor:

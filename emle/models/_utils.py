@@ -355,58 +355,6 @@ def _preprocess_coordinates(
     return xyz_qm, xyz_mm, charges_mm
 
 
-def _apply_switching_function(
-    atomic_numbers: _torch.Tensor,
-    charges_mm: _torch.Tensor,
-    xyz_qm: _torch.Tensor,
-    xyz_mm: _torch.Tensor,
-    cell: Optional[_torch.Tensor],
-    cutoff: float,
-    switch_width: float,
-) -> _torch.Tensor:
-    """
-    Scale the MM charges using a smooth switching function based on the
-    distance to the nearest QM atom.
-
-    Parameters
-    ----------
-
-    atomic_numbers: torch.Tensor (BATCH, N_QM_ATOMS)
-        Atomic numbers of the QM atoms. Padding atoms are indicated using
-        a value of zero or less.
-
-    charges_mm: torch.Tensor (BATCH, N_MM_ATOMS)
-        MM point charges in atomic units.
-
-    xyz_qm: torch.Tensor (BATCH, N_QM_ATOMS, 3)
-        Positions of the QM atoms in Angstrom.
-
-    xyz_mm: torch.Tensor (BATCH, N_MM_ATOMS, 3)
-        Positions of the MM atoms in Angstrom.
-
-    cell: Optional[torch.Tensor] (BATCH, 3, 3)
-        The simulation cell vectors in Angstrom. If not None, the minimum
-        image distances are used.
-
-    cutoff: float
-        The QM/MM cutoff distance in Angstrom.
-
-    switch_width: float
-        The fraction of the cutoff over which the switching function is
-        applied.
-
-    Returns
-    -------
-
-    charges_mm: torch.Tensor (BATCH, N_MM_ATOMS)
-        The MM charges, scaled by the switching function.
-    """
-    # Find the distance from each MM atom to the nearest QM atom.
-    min_dist = _qm_mm_distances(atomic_numbers, xyz_qm, xyz_mm, cell).min(dim=2).values
-
-    return charges_mm * _switching_function(min_dist, cutoff, switch_width)
-
-
 def _apply_cutoff(
     atomic_numbers: _torch.Tensor,
     charges_mm: _torch.Tensor,
@@ -414,12 +362,12 @@ def _apply_cutoff(
     xyz_mm: _torch.Tensor,
     cell: Optional[_torch.Tensor],
     cutoff: Optional[float],
-    switch_width: float,
     preprocess: bool,
     use_switching_function: bool,
 ) -> Tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor]:
     """
-    Optionally pre-process the coordinates and apply the switching function.
+    Optionally pre-process the coordinates, and check the cell if a cutoff is
+    used.
 
     Parameters
     ----------
@@ -444,15 +392,12 @@ def _apply_cutoff(
         The QM/MM cutoff distance in Angstrom. Required if either
         'preprocess' or 'use_switching_function' is True.
 
-    switch_width: float
-        The fraction of the cutoff over which the switching function is
-        applied.
-
     preprocess: bool
         Whether to pre-process the coordinates. See _preprocess_coordinates.
 
     use_switching_function: bool
-        Whether to scale the MM charges using a smooth switching function.
+        Whether the switching function will be applied to the QM/MM
+        interactions. It is applied by the model, not here.
 
     Returns
     -------
@@ -493,14 +438,10 @@ def _apply_cutoff(
             atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, cutoff
         )
 
-    if use_switching_function:
-        if cutoff is None:
-            raise ValueError(
-                "'cutoff' must be specified when creating the model "
-                "in order to use 'use_switching_function'"
-            )
-        charges_mm = _apply_switching_function(
-            atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, cutoff, switch_width
+    if use_switching_function and cutoff is None:
+        raise ValueError(
+            "'cutoff' must be specified when creating the model "
+            "in order to use 'use_switching_function'"
         )
 
     return xyz_qm, xyz_mm, charges_mm
@@ -513,8 +454,6 @@ def preprocess(
     xyz_mm: _torch.Tensor,
     cell: Optional[_torch.Tensor],
     cutoff: float,
-    switch_width: float = 0.2,
-    use_switching_function: bool = True,
 ) -> Tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor]:
     """
     Pre-process the coordinates and charges, as done by the EMLE models
@@ -522,12 +461,12 @@ def preprocess(
 
     This makes the QM region whole, re-images the MM atoms to their minimum
     image position with respect to the QM region centre (both skipped if
-    'cell' is None), zeroes the charges of MM atoms further than 'cutoff'
-    from the nearest QM atom and, optionally, scales the remaining charges
-    with a switching function. All QM atoms passed in, including any link
+    'cell' is None), and zeroes the charges of MM atoms further than 'cutoff'
+    from the nearest QM atom. All QM atoms passed in, including any link
     atoms, are used for the centre and the cutoff. The result can be passed
-    to any EMLE model called with 'preprocess=False' and
-    'use_switching_function=False'. This function can be captured in a CUDA
+    to any EMLE model called with 'preprocess=False'. The switching function
+    is applied to each QM/MM pair by the model, when called with
+    'use_switching_function=True'. This function can be captured in a CUDA
     graph.
 
     Parameters
@@ -553,14 +492,6 @@ def preprocess(
     cutoff: float
         The QM/MM cutoff distance in Angstrom.
 
-    switch_width: float
-        The fraction of 'cutoff' over which the switching function is
-        applied, i.e. the switching region is [(1 - switch_width) * cutoff,
-        cutoff].
-
-    use_switching_function: bool
-        Whether to scale the MM charges using the switching function.
-
     Returns
     -------
 
@@ -571,13 +502,10 @@ def preprocess(
         The re-imaged positions of the MM atoms.
 
     charges_mm: torch.Tensor (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
-        The MM charges, zeroed beyond the cutoff and optionally scaled by
-        the switching function.
+        The MM charges, zeroed beyond the cutoff.
     """
     if cutoff <= 0.0:
         raise ValueError("'cutoff' must be greater than zero")
-    if not 0.0 < switch_width <= 1.0:
-        raise ValueError("'switch_width' must be in the range (0, 1]")
 
     is_batched = atomic_numbers.ndim == 2
     if not is_batched:
@@ -593,9 +521,8 @@ def preprocess(
         xyz_mm,
         cell,
         cutoff,
-        switch_width,
         True,
-        use_switching_function,
+        False,
     )
 
     if not is_batched:

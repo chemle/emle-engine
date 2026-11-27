@@ -248,8 +248,8 @@ class MACEEMLE(_torch.nn.Module):
 
         switch_width: float
             The fraction of 'cutoff' over which the switching function (if
-            requested) scales the MM charges smoothly to zero, i.e. the
-            switching region is [(1 - switch_width) * cutoff, cutoff].
+            requested) scales each QM/MM interaction smoothly to zero, i.e.
+            the switching region is [(1 - switch_width) * cutoff, cutoff].
 
         dense_graph: bool
             Whether to pass all pairs of QM atoms to the MACE model, rather
@@ -573,9 +573,9 @@ class MACEEMLE(_torch.nn.Module):
             created.
 
         use_switching_function: bool
-            Whether to scale the MM charges using a smooth switching
-            function. Requires 'cutoff' to have been set when the model was
-            created.
+            Whether to scale each QM/MM interaction by a smooth switching
+            function of the distance between the pair. Requires 'cutoff' to
+            have been set when the model was created.
 
         Returns
         -------
@@ -606,7 +606,6 @@ class MACEEMLE(_torch.nn.Module):
             xyz_mm,
             cell,
             self._cutoff,
-            self._switch_width,
             preprocess,
             use_switching_function,
         )
@@ -754,6 +753,9 @@ class MACEEMLE(_torch.nn.Module):
                     xyz_mm[i : i + 1],
                     cell_i,
                     qm_charge,
+                    None,
+                    False,
+                    use_switching_function,
                 )
                 results_E_emle_static[i] = E_emle[0][0]
                 results_E_emle_induced[i] = E_emle[1][0]
@@ -846,8 +848,8 @@ class MACEEMLEJoint(_torch.nn.Module):
 
         switch_width: float
             The fraction of 'cutoff' over which the switching function (if
-            requested) scales the MM charges smoothly to zero, i.e. the
-            switching region is [(1 - switch_width) * cutoff, cutoff].
+            requested) scales each QM/MM interaction smoothly to zero, i.e.
+            the switching region is [(1 - switch_width) * cutoff, cutoff].
 
         dense_graph: bool
             Whether to pass all pairs of QM atoms to the MACE model, rather
@@ -1191,9 +1193,9 @@ class MACEEMLEJoint(_torch.nn.Module):
             created.
 
         use_switching_function: bool
-            Whether to scale the MM charges using a smooth switching
-            function. Requires 'cutoff' to have been set when the model was
-            created.
+            Whether to scale each QM/MM interaction by a smooth switching
+            function of the distance between the pair. Requires 'cutoff' to
+            have been set when the model was created.
 
         Returns
         -------
@@ -1226,7 +1228,6 @@ class MACEEMLEJoint(_torch.nn.Module):
             xyz_mm,
             cell,
             self._cutoff,
-            self._switch_width,
             preprocess,
             use_switching_function,
         )
@@ -1421,6 +1422,8 @@ class MACEEMLEJoint(_torch.nn.Module):
                     cell_i,
                     qm_charge,
                     external_params,
+                    False,
+                    use_switching_function,
                 )
                 results_E_emle_static[i] = E_emle[0][0]
                 results_E_emle_induced[i] = E_emle[1][0]
