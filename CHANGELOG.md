@@ -9,6 +9,7 @@ Changelog
 * Fixed NaN gradients for zero-padded batches [#118](https://github.com/chemle/emle-engine/pull/118).
 * Add `emle.models.preprocess`, which applies the coordinate pre-processing, cutoff and switching function of the EMLE models, so that callers can use their own cutoff and call any model with `preprocess=False` [#118](https://github.com/chemle/emle-engine/pull/118).
 * Fixed the QM/MM electrostatics in periodic systems, which now use the minimum image of each QM/MM pair, rather than re-imaging the MM atoms about the QM region centre. This removes energy jumps when an MM atom crosses the boundary of the box centred on the QM region. An error is now raised if half the smallest perpendicular box width doesn't exceed the cutoff [#118](https://github.com/chemle/emle-engine/pull/118).
+* Fixed `MACEEMLE` and `MACEEMLEJoint` failing when created with a `dtype` [#118](https://github.com/chemle/emle-engine/pull/118).
 
 [2.0.3](https://github.com/chemle/emle-engine/compare/v2.0.2...v2.0.3) - Nov 2026
 -----------------------------------------------------------------------------

@@ -198,7 +198,8 @@ class MACEEMLE(_torch.nn.Module):
             if not isinstance(dtype, _torch.dtype):
                 raise TypeError("'dtype' must be of type 'torch.dtype'")
         else:
-            self._dtype = _torch.get_default_dtype()
+            dtype = _torch.get_default_dtype()
+        self._dtype = dtype
 
         self.register_buffer(
             "_atomic_numbers",
@@ -844,7 +845,8 @@ class MACEEMLEJoint(_torch.nn.Module):
             if not isinstance(dtype, _torch.dtype):
                 raise TypeError("'dtype' must be of type 'torch.dtype'")
         else:
-            self._dtype = _torch.get_default_dtype()
+            dtype = _torch.get_default_dtype()
+        self._dtype = dtype
 
         self.register_buffer(
             "_atomic_numbers",

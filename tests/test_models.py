@@ -414,6 +414,26 @@ def test_mace(alpha_mode, mace_model, atomic_numbers, charges_mm, xyz_qm, xyz_mm
 
 @pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
 @pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+def test_mace_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that MACEEMLE models can be created with a non-default dtype.
+    """
+    try:
+        model = MACEEMLE(dtype=torch.float64)
+    except RuntimeError as e:
+        pytest.skip(f"MACE model unavailable: {e}")
+
+    energy = model(
+        atomic_numbers,
+        charges_mm.to(torch.float64),
+        xyz_qm.detach().to(torch.float64),
+        xyz_mm.detach().to(torch.float64),
+    )
+    assert energy.dtype == torch.float64
+
+
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
 def test_mace_pickle(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
     Check that a MACEEMLE model can be pickled and still gives the same energy.
