@@ -434,6 +434,45 @@ def test_mace_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
 
 @pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
 @pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+@pytest.mark.parametrize("script", [False, True])
+def test_mace_node_attrs(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the MACE node attributes match MACE's own one-hot encoding, and
+    that unsupported elements raise an error.
+    """
+    from mace.tools import torch_tools, utils
+
+    from emle.models._mace import _get_node_attrs
+
+    try:
+        model = MACEEMLE()
+    except RuntimeError as e:
+        pytest.skip(f"MACE model unavailable: {e}")
+
+    z_table = utils.AtomicNumberTable(model._z_table)
+    indices = utils.atomic_numbers_to_indices(atomic_numbers.cpu().numpy(), z_table)
+    expected = torch_tools.to_one_hot(
+        torch.tensor(indices, dtype=torch.long).unsqueeze(-1), len(z_table)
+    )
+
+    func = torch.jit.script(_get_node_attrs) if script else _get_node_attrs
+    node_attrs = func(
+        atomic_numbers, model._z_to_index, model._num_elements, torch.float32
+    )
+    assert torch.equal(node_attrs.cpu(), expected.to(torch.float32))
+
+    if script:
+        model = torch.jit.script(model)
+
+    # Lithium isn't supported by MACE-OFF23.
+    unsupported = atomic_numbers.clone()
+    unsupported[0] = 3
+    with pytest.raises((ValueError, torch.jit.Error), match="does not support"):
+        model(unsupported, charges_mm, xyz_qm, xyz_mm)
+
+
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
 def test_mace_pickle(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
     Check that a MACEEMLE model can be pickled and still gives the same energy.

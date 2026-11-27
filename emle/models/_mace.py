@@ -86,6 +86,60 @@ def _set_mace_state(model, state: dict) -> None:
     model._mace = model._mace_models[0]
 
 
+def _check_elements(index: Tensor):
+    """
+    Raise an error if any of the element indices are invalid.
+
+    Parameters
+    ----------
+
+    index: torch.Tensor (N_ATOMS,)
+        Indices of the QM elements in the MACE model, -1 if unsupported.
+    """
+    if bool((index < 0).any()):
+        raise ValueError("The MACE model does not support all of the QM elements")
+
+
+def _get_node_attrs(
+    atomic_numbers: Tensor, z_to_index: Tensor, num_elements: int, dtype: _torch.dtype
+) -> Tensor:
+    """
+    Get the one-hot node attributes for the MACE model, on the device.
+
+    Parameters
+    ----------
+
+    atomic_numbers: torch.Tensor (N_ATOMS,)
+        Atomic numbers of the QM atoms.
+
+    z_to_index: torch.Tensor (119,)
+        The index of each element in the MACE model, -1 if unsupported.
+
+    num_elements: int
+        The number of elements in the MACE model.
+
+    dtype: torch.dtype
+        The data type of the node attributes.
+
+    Returns
+    -------
+
+    node_attrs: torch.Tensor (N_ATOMS, N_ELEMENTS)
+        The node attributes.
+    """
+    index = z_to_index[atomic_numbers]
+
+    # Raising needs a host sync, which isn't allowed in a CUDA graph.
+    if not _torch.jit.is_scripting():
+        if not (index.is_cuda and _torch.cuda.is_current_stream_capturing()):
+            _check_elements(index)
+    elif not index.is_cuda:
+        _check_elements(index)
+
+    elements = _torch.arange(num_elements, device=index.device)
+    return (index.unsqueeze(-1) == elements).to(dtype)
+
+
 class MACEEMLE(_torch.nn.Module):
     """
     Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with
@@ -201,11 +255,6 @@ class MACEEMLE(_torch.nn.Module):
             dtype = _torch.get_default_dtype()
         self._dtype = dtype
 
-        self.register_buffer(
-            "_atomic_numbers",
-            _torch.tensor([], dtype=_torch.int64, device=device, requires_grad=False),
-        )
-
         # Create an instance of the EMLE model.
         self._emle = _EMLE(
             model=emle_model,
@@ -293,14 +342,12 @@ class MACEEMLE(_torch.nn.Module):
         self._z_table = [int(z.item()) for z in self._mace.atomic_numbers]
         self._r_max = self._mace.r_max.item()
 
-        # Initialise the node attributes.
-        self.register_buffer("_node_attrs", _torch.tensor([], dtype=self._dtype))
-        self.register_buffer(
-            "_ptr", _torch.tensor([], dtype=_torch.long, requires_grad=False)
-        )
-        self.register_buffer(
-            "_batch", _torch.tensor([], dtype=_torch.long, requires_grad=False)
-        )
+        # Map atomic numbers to their index in the z_table.
+        z_to_index = _torch.full((119,), -1, dtype=_torch.long)
+        for index, z in enumerate(self._z_table):
+            z_to_index[z] = index
+        self.register_buffer("_z_to_index", z_to_index.to(device))
+        self._num_elements = len(self._z_table)
 
         # No PBCs for now.
         self.register_buffer(
@@ -365,75 +412,6 @@ class MACEEMLE(_torch.nn.Module):
 
         return source_model
 
-    @staticmethod
-    def _to_one_hot(indices: _torch.Tensor, num_classes: int) -> _torch.Tensor:
-        """
-        Convert a tensor of indices to one-hot encoding.
-
-        Parameters
-        ----------
-
-        indices: torch.Tensor
-            Tensor of indices.
-
-        num_classes: int
-            Number of classes of atomic numbers.
-
-        Returns
-        -------
-
-        oh: torch.Tensor
-            One-hot encoding of the indices.
-        """
-        shape = indices.shape[:-1] + (num_classes,)
-        oh = _torch.zeros(shape, device=indices.device).view(shape)
-        return oh.scatter_(dim=-1, index=indices, value=1)
-
-    @staticmethod
-    def _atomic_numbers_to_indices(
-        atomic_numbers: _torch.Tensor, z_table: List[int]
-    ) -> _torch.Tensor:
-        """
-        Get the indices of the atomic numbers in the z_table.
-
-        Parameters
-        ----------
-
-        atomic_numbers: torch.Tensor (N_ATOMS,)
-            Atomic numbers of QM atoms.
-
-        z_table: List[int]
-            List of atomic numbers in the MACE model.
-
-        Returns
-        -------
-
-        indices: torch.Tensor (N_ATOMS, 1)
-            Indices of the atomic numbers in the z_table.
-        """
-        return _torch.tensor(
-            [z_table.index(z) for z in atomic_numbers], dtype=_torch.long
-        ).unsqueeze(-1)
-
-    def _get_node_attrs(self, atomic_numbers: _torch.Tensor) -> _torch.Tensor:
-        """
-        Internal method to get the node attributes for the MACE model.
-
-        Parameters
-        ----------
-
-        atomic_numbers: torch.Tensor (N_ATOMS,)
-            Atomic numbers of QM atoms.
-
-        Returns
-        -------
-
-        node_attrs: torch.Tensor (N_ATOMS, N_FEATURES)
-            Node attributes for the MACE model.
-        """
-        ids = self._atomic_numbers_to_indices(atomic_numbers, z_table=self._z_table)
-        return self._to_one_hot(ids, num_classes=len(self._z_table))
-
     def __getstate__(self):
         return _get_mace_state(self)
 
@@ -446,6 +424,9 @@ class MACEEMLE(_torch.nn.Module):
         """
         self._emle = self._emle.to(*args, **kwargs)
         self._mace = self._mace.to(*args, **kwargs)
+        device = _torch._C._nn._parse_to(*args, **kwargs)[0]
+        if device is not None:
+            self._z_to_index = self._z_to_index.to(device)
         self._mace_models = _torch.nn.ModuleList(
             [model.to(*args, **kwargs) for model in self._mace_models]
         )
@@ -457,8 +438,7 @@ class MACEEMLE(_torch.nn.Module):
         """
         self._emle = self._emle.cpu(**kwargs)
         self._mace = self._mace.cpu(**kwargs)
-        if self._atomic_numbers is not None:
-            self._atomic_numbers = self._atomic_numbers.cpu(**kwargs)
+        self._z_to_index = self._z_to_index.cpu(**kwargs)
         self._mace_models = _torch.nn.ModuleList(
             [model.cpu(**kwargs) for model in self._mace_models]
         )
@@ -470,8 +450,7 @@ class MACEEMLE(_torch.nn.Module):
         """
         self._emle = self._emle.cuda(**kwargs)
         self._mace = self._mace.cuda(**kwargs)
-        if self._atomic_numbers is not None:
-            self._atomic_numbers = self._atomic_numbers.cuda(**kwargs)
+        self._z_to_index = self._z_to_index.cuda(**kwargs)
         self._mace_models = _torch.nn.ModuleList(
             [model.cuda(**kwargs) for model in self._mace_models]
         )
@@ -611,6 +590,11 @@ class MACEEMLE(_torch.nn.Module):
             num_batches, dtype=self._dtype, device=device
         )
 
+        # The graph inputs for a single configuration, created on the device.
+        num_atoms = atomic_numbers.shape[1]
+        ptr = _torch.arange(2, device=device) * num_atoms
+        batch = _torch.zeros(num_atoms, dtype=_torch.long, device=device)
+
         # Loop over the batches.
         for i in range(num_batches):
             # Get the edge index and shifts for this configuration.
@@ -624,28 +608,17 @@ class MACEEMLE(_torch.nn.Module):
                 cell_i = cell if cell.ndim == 2 else cell[i]
                 cell_i = cell_i.to(self._dtype).to(device)
 
-            if not _torch.equal(atomic_numbers[i], self._atomic_numbers):
-                # Update the node attributes if the atomic numbers have changed.
-                self._node_attrs = (
-                    self._get_node_attrs(atomic_numbers[i]).to(self._dtype).to(device)
-                )
-                self._ptr = _torch.tensor(
-                    [0, self._node_attrs.shape[0]],
-                    dtype=_torch.long,
-                    requires_grad=False,
-                ).to(device)
-                self._batch = _torch.zeros(
-                    self._node_attrs.shape[0], dtype=_torch.long
-                ).to(device)
-                self._atomic_numbers = atomic_numbers[i]
+            node_attrs = _get_node_attrs(
+                atomic_numbers[i], self._z_to_index, self._num_elements, self._dtype
+            )
 
             positions = xyz_qm[i].to(self._dtype)
 
             # Create the input dictionary
             input_dict = {
-                "ptr": self._ptr,
-                "node_attrs": self._node_attrs,
-                "batch": self._batch,
+                "ptr": ptr,
+                "node_attrs": node_attrs,
+                "batch": batch,
                 "pbc": self._pbc,
                 "positions": positions,
                 "edge_index": edge_index,
@@ -848,11 +821,6 @@ class MACEEMLEJoint(_torch.nn.Module):
             dtype = _torch.get_default_dtype()
         self._dtype = dtype
 
-        self.register_buffer(
-            "_atomic_numbers",
-            _torch.tensor([], dtype=_torch.int64, device=device, requires_grad=False),
-        )
-
         # Create an instance of the EMLE model.
         # alpha_mode is hard-coded to "fixed" here: MACEEMLEJoint currently only
         # supports the fixed mode.
@@ -964,14 +932,12 @@ class MACEEMLEJoint(_torch.nn.Module):
         self._z_table = [int(z.item()) for z in self._mace.atomic_numbers]
         self._r_max = self._mace.r_max.item()
 
-        # Initialise the node attributes.
-        self.register_buffer("_node_attrs", _torch.tensor([], dtype=self._dtype))
-        self.register_buffer(
-            "_ptr", _torch.tensor([], dtype=_torch.long, requires_grad=False)
-        )
-        self.register_buffer(
-            "_batch", _torch.tensor([], dtype=_torch.long, requires_grad=False)
-        )
+        # Map atomic numbers to their index in the z_table.
+        z_to_index = _torch.full((119,), -1, dtype=_torch.long)
+        for index, z in enumerate(self._z_table):
+            z_to_index[z] = index
+        self.register_buffer("_z_to_index", z_to_index.to(device))
+        self._num_elements = len(self._z_table)
 
         # No PBCs for now.
         self.register_buffer(
@@ -1038,75 +1004,6 @@ class MACEEMLEJoint(_torch.nn.Module):
 
         return source_model
 
-    @staticmethod
-    def _to_one_hot(indices: _torch.Tensor, num_classes: int) -> _torch.Tensor:
-        """
-        Convert a tensor of indices to one-hot encoding.
-
-        Parameters
-        ----------
-
-        indices: torch.Tensor
-            Tensor of indices.
-
-        num_classes: int
-            Number of classes of atomic numbers.
-
-        Returns
-        -------
-
-        oh: torch.Tensor
-            One-hot encoding of the indices.
-        """
-        shape = indices.shape[:-1] + (num_classes,)
-        oh = _torch.zeros(shape, device=indices.device).view(shape)
-        return oh.scatter_(dim=-1, index=indices, value=1)
-
-    @staticmethod
-    def _atomic_numbers_to_indices(
-        atomic_numbers: _torch.Tensor, z_table: List[int]
-    ) -> _torch.Tensor:
-        """
-        Get the indices of the atomic numbers in the z_table.
-
-        Parameters
-        ----------
-
-        atomic_numbers: torch.Tensor (N_ATOMS,)
-            Atomic numbers of QM atoms.
-
-        z_table: List[int]
-            List of atomic numbers in the MACE model.
-
-        Returns
-        -------
-
-        indices: torch.Tensor (N_ATOMS, 1)
-            Indices of the atomic numbers in the z_table.
-        """
-        return _torch.tensor(
-            [z_table.index(z) for z in atomic_numbers], dtype=_torch.long
-        ).unsqueeze(-1)
-
-    def _get_node_attrs(self, atomic_numbers: _torch.Tensor) -> _torch.Tensor:
-        """
-        Internal method to get the node attributes for the MACE model.
-
-        Parameters
-        ----------
-
-        atomic_numbers: torch.Tensor (N_ATOMS,)
-            Atomic numbers of QM atoms.
-
-        Returns
-        -------
-
-        node_attrs: torch.Tensor (N_ATOMS, N_FEATURES)
-            Node attributes for the MACE model.
-        """
-        ids = self._atomic_numbers_to_indices(atomic_numbers, z_table=self._z_table)
-        return self._to_one_hot(ids, num_classes=len(self._z_table))
-
     def __getstate__(self):
         return _get_mace_state(self)
 
@@ -1119,6 +1016,9 @@ class MACEEMLEJoint(_torch.nn.Module):
         """
         self._emle = self._emle.to(*args, **kwargs)
         self._mace = self._mace.to(*args, **kwargs)
+        device = _torch._C._nn._parse_to(*args, **kwargs)[0]
+        if device is not None:
+            self._z_to_index = self._z_to_index.to(device)
         self._mace_models = _torch.nn.ModuleList(
             [model.to(*args, **kwargs) for model in self._mace_models]
         )
@@ -1130,8 +1030,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         """
         self._emle = self._emle.cpu(**kwargs)
         self._mace = self._mace.cpu(**kwargs)
-        if self._atomic_numbers is not None:
-            self._atomic_numbers = self._atomic_numbers.cpu(**kwargs)
+        self._z_to_index = self._z_to_index.cpu(**kwargs)
         self._mace_models = _torch.nn.ModuleList(
             [model.cpu(**kwargs) for model in self._mace_models]
         )
@@ -1143,8 +1042,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         """
         self._emle = self._emle.cuda(**kwargs)
         self._mace = self._mace.cuda(**kwargs)
-        if self._atomic_numbers is not None:
-            self._atomic_numbers = self._atomic_numbers.cuda(**kwargs)
+        self._z_to_index = self._z_to_index.cuda(**kwargs)
         self._mace_models = _torch.nn.ModuleList(
             [model.cuda(**kwargs) for model in self._mace_models]
         )
@@ -1290,6 +1188,11 @@ class MACEEMLEJoint(_torch.nn.Module):
             num_batches, dtype=self._dtype, device=device
         )
 
+        # The graph inputs for a single configuration, created on the device.
+        num_atoms = atomic_numbers.shape[1]
+        ptr = _torch.arange(2, device=device) * num_atoms
+        batch = _torch.zeros(num_atoms, dtype=_torch.long, device=device)
+
         # Loop over the batches.
         for i in range(num_batches):
             # Get the edge index and shifts for this configuration.
@@ -1303,35 +1206,26 @@ class MACEEMLEJoint(_torch.nn.Module):
                 cell_i = cell if cell.ndim == 2 else cell[i]
                 cell_i = cell_i.to(self._dtype).to(device)
 
-            if not _torch.equal(atomic_numbers[i], self._atomic_numbers):
-                # Update the node attributes if the atomic numbers have changed.
-                self._node_attrs = (
-                    self._get_node_attrs(atomic_numbers[i]).to(self._dtype).to(device)
-                )
-                self._ptr = _torch.tensor(
-                    [0, self._node_attrs.shape[0]],
-                    dtype=_torch.long,
-                    requires_grad=False,
-                ).to(device)
-                self._batch = _torch.zeros(
-                    self._node_attrs.shape[0], dtype=_torch.long
-                ).to(device)
-                self._atomic_numbers = atomic_numbers[i]
+            node_attrs = _get_node_attrs(
+                atomic_numbers[i], self._z_to_index, self._num_elements, self._dtype
+            )
 
             positions = xyz_qm[i].to(self._dtype)
 
             # Create the input dictionary
             input_dict = {
-                "ptr": self._ptr,
-                "node_attrs": self._node_attrs,
-                "batch": self._batch,
-                "head": _torch.zeros(1, dtype=_torch.int).to(device),
+                "ptr": ptr,
+                "node_attrs": node_attrs,
+                "batch": batch,
+                "head": _torch.zeros(1, dtype=_torch.int, device=device),
                 "pbc": self._pbc,
                 "positions": positions,
                 "edge_index": edge_index,
                 "shifts": shifts,
                 "cell": self._cell if cell_i is None else cell_i,
-                "total_charge": _torch.tensor(qm_charge, dtype=self._dtype).to(device),
+                "total_charge": _torch.full(
+                    (1,), qm_charge, dtype=self._dtype, device=device
+                ),
             }
 
             # Run MACE once, reusing its output to feed EMLE via external_params.
