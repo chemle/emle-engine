@@ -6,6 +6,7 @@ Changelog
 
 * Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
 * Allow `EMLE` and `ANI2xEMLE` to be captured in a CUDA graph with pre-processing enabled, and add `dense_aev` and `use_fused_ops` options to `ANI2xEMLE`, which evaluate the ANI2x model with fixed shapes [#118](https://github.com/chemle/emle-engine/pull/118).
+* Allow `MACEEMLE` and `MACEEMLEJoint` to be captured in a CUDA graph, with a `dense_graph` option that passes all pairs of QM atoms to MACE. Add `dense_aev` and `use_fused_ops` options to `MACEEMLE`, and `use_fused_ops` to `MACEEMLEJoint` [#118](https://github.com/chemle/emle-engine/pull/118).
 * Fixed NaN gradients for zero-padded batches [#118](https://github.com/chemle/emle-engine/pull/118).
 * Add `emle.models.preprocess`, which applies the coordinate pre-processing, cutoff and switching function of the EMLE models, so that callers can use their own cutoff and call any model with `preprocess=False` [#118](https://github.com/chemle/emle-engine/pull/118).
 * Fixed the QM/MM electrostatics in periodic systems, which now use the minimum image of each QM/MM pair, rather than re-imaging the MM atoms about the QM region centre. This removes energy jumps when an MM atom crosses the boundary of the box centred on the QM region. An error is now raised if half the smallest perpendicular box width doesn't exceed the cutoff [#118](https://github.com/chemle/emle-engine/pull/118).

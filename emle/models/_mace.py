@@ -12,7 +12,7 @@ import io as _io
 import os as _os
 import torch as _torch
 
-from typing import List, Dict, Optional
+from typing import Dict, List, Optional, Tuple
 
 from ._emle import EMLE as _EMLE
 from ._utils import _apply_cutoff, _get_neighbor_pairs
@@ -84,6 +84,41 @@ def _set_mace_state(model, state: dict) -> None:
         [_torch.jit.load(_io.BytesIO(b)) for b in mace_models]
     )
     model._mace = model._mace_models[0]
+
+
+def _get_all_pairs(
+    num_atoms: int, dtype: _torch.dtype, device: _torch.device
+) -> Tuple[Tensor, Tensor]:
+    """
+    Get the edge indices and zero shifts for all pairs of atoms.
+
+    Parameters
+    ----------
+
+    num_atoms: int
+        The number of atoms.
+
+    dtype: torch.dtype
+        The data type of the shifts.
+
+    device: torch.device
+        The device of the tensors.
+
+    Returns
+    -------
+
+    edge_index: torch.Tensor (2, N_EDGES)
+        The edge indices.
+
+    shifts: torch.Tensor (N_EDGES, 3)
+        The edge shifts.
+    """
+    pairs = _torch.triu_indices(num_atoms, num_atoms, 1, device=device)
+    i = pairs[0]
+    j = pairs[1]
+    edge_index = _torch.stack((_torch.cat((i, j)), _torch.cat((j, i))))
+    shifts = _torch.zeros((edge_index.shape[1], 3), dtype=dtype, device=device)
+    return edge_index, shifts
 
 
 def _check_elements(index: Tensor):
@@ -163,6 +198,9 @@ class MACEEMLE(_torch.nn.Module):
         mace_model=None,
         cutoff=None,
         switch_width=0.2,
+        dense_graph=False,
+        dense_aev=False,
+        use_fused_ops=False,
         device=None,
         dtype=None,
     ):
@@ -225,6 +263,23 @@ class MACEEMLE(_torch.nn.Module):
             requested) scales the MM charges smoothly to zero, i.e. the
             switching region is [(1 - switch_width) * cutoff, cutoff].
 
+        dense_graph: bool
+            Whether to pass all pairs of QM atoms to the MACE model, rather
+            than only those within its cutoff. This gives the same results,
+            since MACE zeroes the contributions of pairs beyond its cutoff,
+            and allows the model to be captured in a CUDA graph. Query by
+            committee, i.e. passing more than one MACE model, isn't supported
+            in a CUDA graph.
+
+        dense_aev: bool
+            Whether to compute the AEVs with a dense implementation (all atom
+            pairs and triples), which allows the model to be captured in a
+            CUDA graph. See :class:`emle.models.EMLE` for the limitations.
+
+        use_fused_ops: bool
+            Whether to use the fused C++/CUDA operators (see emle._ops) for the
+            EMLE model. See :class:`emle.models.EMLE` for the requirements.
+
         device: torch.device
             The device on which to run the model.
 
@@ -255,6 +310,10 @@ class MACEEMLE(_torch.nn.Module):
             dtype = _torch.get_default_dtype()
         self._dtype = dtype
 
+        if not isinstance(dense_graph, bool):
+            raise TypeError("'dense_graph' must be of type 'bool'")
+        self._dense_graph = dense_graph
+
         # Create an instance of the EMLE model.
         self._emle = _EMLE(
             model=emle_model,
@@ -264,6 +323,8 @@ class MACEEMLE(_torch.nn.Module):
             qm_charge=qm_charge,
             cutoff=cutoff,
             switch_width=switch_width,
+            dense_aev=dense_aev,
+            use_fused_ops=use_fused_ops,
             device=device,
             dtype=dtype,
             create_aev_calculator=True,
@@ -598,9 +659,12 @@ class MACEEMLE(_torch.nn.Module):
         # Loop over the batches.
         for i in range(num_batches):
             # Get the edge index and shifts for this configuration.
-            edge_index, shifts = self._get_neighbor_pairs(
-                xyz_qm[i], None, self._r_max, self._dtype, device
-            )
+            if self._dense_graph:
+                edge_index, shifts = _get_all_pairs(num_atoms, self._dtype, device)
+            else:
+                edge_index, shifts = self._get_neighbor_pairs(
+                    xyz_qm[i], None, self._r_max, self._dtype, device
+                )
 
             # Get the cell for this configuration.
             cell_i: Optional[Tensor] = None
@@ -731,6 +795,8 @@ class MACEEMLEJoint(_torch.nn.Module):
         use_dipoles=False,
         cutoff=None,
         switch_width=0.2,
+        dense_graph=False,
+        use_fused_ops=False,
         device=None,
         dtype=None,
     ):
@@ -791,6 +857,18 @@ class MACEEMLEJoint(_torch.nn.Module):
             requested) scales the MM charges smoothly to zero, i.e. the
             switching region is [(1 - switch_width) * cutoff, cutoff].
 
+        dense_graph: bool
+            Whether to pass all pairs of QM atoms to the MACE model, rather
+            than only those within its cutoff. This gives the same results,
+            since MACE zeroes the contributions of pairs beyond its cutoff,
+            and allows the model to be captured in a CUDA graph. Query by
+            committee, i.e. passing more than one MACE model, isn't supported
+            in a CUDA graph.
+
+        use_fused_ops: bool
+            Whether to use the fused C++/CUDA operators (see emle._ops) for the
+            EMLE model. See :class:`emle.models.EMLE` for the requirements.
+
         device: torch.device
             The device on which to run the model.
 
@@ -821,6 +899,10 @@ class MACEEMLEJoint(_torch.nn.Module):
             dtype = _torch.get_default_dtype()
         self._dtype = dtype
 
+        if not isinstance(dense_graph, bool):
+            raise TypeError("'dense_graph' must be of type 'bool'")
+        self._dense_graph = dense_graph
+
         # Create an instance of the EMLE model.
         # alpha_mode is hard-coded to "fixed" here: MACEEMLEJoint currently only
         # supports the fixed mode.
@@ -832,6 +914,7 @@ class MACEEMLEJoint(_torch.nn.Module):
             qm_charge=qm_charge,
             cutoff=cutoff,
             switch_width=switch_width,
+            use_fused_ops=use_fused_ops,
             device=device,
             dtype=dtype,
             create_aev_calculator=True,
@@ -1196,9 +1279,12 @@ class MACEEMLEJoint(_torch.nn.Module):
         # Loop over the batches.
         for i in range(num_batches):
             # Get the edge index and shifts for this configuration.
-            edge_index, shifts = self._get_neighbor_pairs(
-                xyz_qm[i], None, self._r_max, self._dtype, device
-            )
+            if self._dense_graph:
+                edge_index, shifts = _get_all_pairs(num_atoms, self._dtype, device)
+            else:
+                edge_index, shifts = self._get_neighbor_pairs(
+                    xyz_qm[i], None, self._r_max, self._dtype, device
+                )
 
             # Get the cell for this configuration.
             cell_i: Optional[Tensor] = None

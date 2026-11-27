@@ -471,6 +471,59 @@ def test_mace_node_attrs(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
         model(unsupported, charges_mm, xyz_qm, xyz_mm)
 
 
+def _create_mace_model(joint, **kwargs):
+    """
+    Create a MACEEMLE or MACEEMLEJoint model, skipping the test if the model
+    is unavailable.
+    """
+    if joint:
+        if not has_emle_mace:
+            pytest.skip("emle-mace not installed")
+        if not has_emle_mace_model:
+            pytest.skip("Test emle-mace model not found")
+        kwargs.pop("dense_aev", None)
+        try:
+            return MACEEMLEJoint(mace_model=MACE_EMLE_MODEL, **kwargs)
+        except RuntimeError as e:
+            pytest.skip(f"MACEEMLEJoint model unavailable: {e}")
+    try:
+        return MACEEMLE(**kwargs)
+    except RuntimeError as e:
+        pytest.skip(f"MACE model unavailable: {e}")
+
+
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+@pytest.mark.parametrize("joint", [False, True])
+@pytest.mark.parametrize("script", [False, True])
+def test_mace_dense_graph(joint, script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that passing all pairs of QM atoms to MACE gives the same energies
+    and gradients as the neighbour list.
+    """
+    reference = _create_mace_model(joint, dtype=torch.float64)
+    model = _create_mace_model(joint, dense_graph=True, dtype=torch.float64)
+    if script:
+        model = torch.jit.script(model)
+
+    batch = (
+        atomic_numbers.unsqueeze(0).repeat(2, 1),
+        charges_mm.to(torch.float64).unsqueeze(0).repeat(2, 1),
+        xyz_qm.detach().to(torch.float64).unsqueeze(0).repeat(2, 1, 1),
+        xyz_mm.detach().to(torch.float64).unsqueeze(0).repeat(2, 1, 1),
+    )
+
+    def run(m):
+        z, q, x, y = batch
+        x = x.clone().requires_grad_(True)
+        y = y.clone().requires_grad_(True)
+        energy = m(z, q, x, y)
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y))
+
+    for a, b in zip(run(model), run(reference)):
+        assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
+
+
 @pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
 @pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
 def test_mace_pickle(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
@@ -1443,6 +1496,77 @@ def test_ani2x_cuda_graph(
     model = ANI2xEMLE(
         device=device,
         cutoff=cutoff,
+        dense_aev=not use_fused_ops,
+        use_fused_ops=use_fused_ops,
+    )
+    if script:
+        model = torch.jit.script(model)
+
+    x = xyz_qm.detach().clone().to(device).requires_grad_(True)
+    y = xyz_mm.detach().clone().to(device).requires_grad_(True)
+
+    def step():
+        energy = model(z, q, x, y, cell, 0, preprocess, preprocess).sum()
+        return (energy,) + torch.autograd.grad(energy, (x, y))
+
+    # Warm up on a side stream, as required before capture.
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            step()
+    torch.cuda.current_stream().wait_stream(stream)
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = step()
+
+    # Replay with displaced coordinates.
+    with torch.no_grad():
+        x.add_(0.01)
+        y.sub_(0.01)
+    graph.replay()
+
+    x_ref = x.detach().clone().requires_grad_(True)
+    y_ref = y.detach().clone().requires_grad_(True)
+    energy = reference(z, q, x_ref, y_ref, cell, 0, preprocess, preprocess)
+    energy = energy.sum()
+    expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref))
+    for a, b in zip(outputs, expected):
+        assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+@pytest.mark.parametrize("joint", [False, True])
+@pytest.mark.parametrize("use_fused_ops", [False, True])
+@pytest.mark.parametrize("preprocess", [False, True])
+@pytest.mark.parametrize("script", [False, True])
+def test_mace_cuda_graph(
+    joint, use_fused_ops, preprocess, script, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that MACEEMLE and MACEEMLEJoint models with a dense graph can be
+    captured in a CUDA graph, with or without TorchScript, and that replaying
+    the graph for new coordinates gives the same energy and forces as the
+    standard model.
+    """
+    if use_fused_ops:
+        _require_fused_ops("cuda")
+    device = torch.device("cuda")
+    z = atomic_numbers.to(device)
+    q = charges_mm.to(device)
+    cutoff = 6.0 if preprocess else None
+    cell = None
+    if preprocess:
+        cell = 30.0 * torch.eye(3, dtype=xyz_qm.dtype, device=device)
+    reference = _create_mace_model(joint, device=device, cutoff=cutoff)
+    model = _create_mace_model(
+        joint,
+        device=device,
+        cutoff=cutoff,
+        dense_graph=True,
         dense_aev=not use_fused_ops,
         use_fused_ops=use_fused_ops,
     )
