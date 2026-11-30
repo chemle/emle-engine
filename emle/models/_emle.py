@@ -598,7 +598,12 @@ class EMLE(_torch.nn.Module):
                 q_core, dtype=self._charges_mm.dtype, device=self._device
             )
 
-        if self._use_fused_ops and not pair_cutoff:
+        cutoff_bohr: Optional[float] = None
+        if pair_cutoff and self._cutoff is not None:
+            cutoff_bohr = self._cutoff * ANGSTROM_TO_BOHR
+        switch_width = self._switch_width if use_switching_function else 0.0
+
+        if self._use_fused_ops:
             if mu is None:
                 # Static energy, induced fields and the field of the MM charges
                 # from one fused pass over the QM/MM pairs; the induced energy
@@ -623,6 +628,8 @@ class EMLE(_torch.nn.Module):
                     self._atomic_numbers > 0,
                     cell_fused,
                     inv_cell_fused,
+                    -1.0 if cutoff_bohr is None else cutoff_bohr,
+                    switch_width,
                 )
                 if self._method == "electrostatic":
                     mu_ind = self._emle_base._solve(
@@ -635,10 +642,6 @@ class EMLE(_torch.nn.Module):
                     E_ind = _torch.zeros_like(E_static)
                 return _torch.stack((E_static, E_ind), dim=0)
 
-        cutoff_bohr: Optional[float] = None
-        if pair_cutoff and self._cutoff is not None:
-            cutoff_bohr = self._cutoff * ANGSTROM_TO_BOHR
-        switch_width = self._switch_width if use_switching_function else 0.0
         mesh_data = self._emle_base._get_mesh_data(
             xyz_qm_bohr,
             xyz_mm_bohr,

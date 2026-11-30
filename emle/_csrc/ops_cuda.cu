@@ -28,6 +28,20 @@ __device__ __forceinline__ void min_image(T* d, const T* __restrict__ C, const T
   for (int j = 0; j < 3; ++j) d[j] -= n[0] * C[j] + n[1] * C[3 + j] + n[2] * C[6 + j];
 }
 
+// The switching function and its derivative with respect to r (see ops.cpp).
+template <typename T>
+__device__ __forceinline__ void switch_fn(T r, T cutoff, T width, T& sw, T& dsw) {
+  sw = T(1);
+  dsw = T(0);
+  if (cutoff <= T(0)) return;
+  if (width <= T(0)) { sw = r <= cutoff ? T(1) : T(0); return; }
+  const T r_on = (T(1) - width) * cutoff, x = (r - r_on) / (cutoff - r_on);
+  if (x <= T(0)) return;
+  if (x >= T(1)) { sw = T(0); return; }
+  sw = T(1) - x * x * x * (x * (T(6) * x - T(15)) + T(10));
+  dsw = T(-30) * x * x * (T(1) - x) * (T(1) - x) / (cutoff - r_on);
+}
+
 template <typename T, int NV>
 __device__ void block_reduce(T (&v)[NV], T* sh) {
   // sh: blockDim.x * NV
@@ -47,7 +61,8 @@ template <typename T>
 __global__ void fwd_kernel(const T* __restrict__ xq, const T* __restrict__ xm, const T* __restrict__ q,
                            const T* __restrict__ s, const T* __restrict__ qc, const T* __restrict__ qv,
                            const bool* __restrict__ mask, const T* __restrict__ cell, const T* __restrict__ inv_cell,
-                           int N, int M, T* __restrict__ e_rows, T* __restrict__ fields, T* __restrict__ F0) {
+                           T cutoff, T width, int N, int M, T* __restrict__ e_rows, T* __restrict__ fields,
+                           T* __restrict__ F0) {
   extern __shared__ unsigned char smem[];
   T* sh = reinterpret_cast<T*>(smem);
   const int bn = blockIdx.x, b = bn / N;
@@ -63,7 +78,10 @@ __global__ void fwd_kernel(const T* __restrict__ xq, const T* __restrict__ xm, c
       min_image<T>(d, C, I);
       const T d0 = d[0], d1 = d[1], d2 = d[2];
       const T r = sqrt(d0 * d0 + d1 * d1 + d2 * d2);
-      const T qm = q[bm];
+      T sw, dsw;
+      switch_fn<T>(r, cutoff, width, sw, dsw);
+      if (sw == T(0)) continue;
+      const T qm = q[bm] * sw;
       const T R = T(1) / (r + T(EPS));
       const T T0 = (T(1) - (T(1) + r / (sn * T(2))) * dexp<T>(-r / sn)) / r;
       v[0] += qm * (qcn * R + qvn * T0);
@@ -118,13 +136,30 @@ __device__ __forceinline__ void pair_grad(T d0, T d1, T d2, T qm, T sn, T qcn, T
   for (int k = 0; k < 3; ++k) dd[k] = c * d[k] - R3 * G[k];
 }
 
+// Gradient contributions of one pair, scaled by the switching function. The
+// unscaled pair contribution to the loss is qm * dq.
+template <typename T>
+__device__ __forceinline__ void pair_grad_switched(const T* d, T qm, T sn, T qcn, T qvn, T ge, const T* gf,
+                                                   const T* gf0, T cutoff, T width, T* dd, T& dq, T& ds, T& dqc,
+                                                   T& dqv) {
+  const T r = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  T sw, dsw;
+  switch_fn<T>(r, cutoff, width, sw, dsw);
+  if (sw == T(0)) { dd[0] = dd[1] = dd[2] = dq = ds = dqc = dqv = T(0); return; }
+  pair_grad<T>(d[0], d[1], d[2], qm, sn, qcn, qvn, ge, gf, gf0, dd, dq, ds, dqc, dqv);
+  const T c = r > T(0) ? dsw * qm * dq / r : T(0);
+  for (int k = 0; k < 3; ++k) dd[k] = sw * dd[k] + c * d[k];
+  dq *= sw; ds *= sw; dqc *= sw; dqv *= sw;
+}
+
 // Per-QM-atom gradients: one block per (b, n), reduce over m.
 template <typename T>
 __global__ void bwd_qm_kernel(const T* __restrict__ xq, const T* __restrict__ xm, const T* __restrict__ q,
                               const T* __restrict__ s, const T* __restrict__ qc, const T* __restrict__ qv,
                               const bool* __restrict__ mask, const T* __restrict__ cell,
                               const T* __restrict__ inv_cell, const T* __restrict__ gE, const T* __restrict__ gF,
-                              const T* __restrict__ gF0, int N, int M, T* g_xq, T* g_s, T* g_qc, T* g_qv) {
+                              const T* __restrict__ gF0, T cutoff, T width, int N, int M, T* g_xq, T* g_s, T* g_qc,
+                              T* g_qv) {
   extern __shared__ unsigned char smem[];
   T* sh = reinterpret_cast<T*>(smem);
   const int bn = blockIdx.x, b = bn / N;
@@ -141,7 +176,7 @@ __global__ void bwd_qm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
       T dd[3], dq, ds, dqc, dqv;
       T d[3] = {xm[bm * 3] - x0, xm[bm * 3 + 1] - x1, xm[bm * 3 + 2] - x2};
       min_image<T>(d, C, I);
-      pair_grad<T>(d[0], d[1], d[2], q[bm], sn, qcn, qvn, ge, gf, gf0, dd, dq, ds, dqc, dqv);
+      pair_grad_switched<T>(d, q[bm], sn, qcn, qvn, ge, gf, gf0, cutoff, width, dd, dq, ds, dqc, dqv);
       v[0] -= dd[0]; v[1] -= dd[1]; v[2] -= dd[2];
       v[3] += ds; v[4] += dqc; v[5] += dqv;
     }
@@ -159,7 +194,7 @@ __global__ void bwd_mm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
                               const T* __restrict__ s, const T* __restrict__ qc, const T* __restrict__ qv,
                               const bool* __restrict__ mask, const T* __restrict__ cell,
                               const T* __restrict__ inv_cell, const T* __restrict__ gE, const T* __restrict__ gF,
-                              const T* __restrict__ gF0, int B, int N, int M, T* g_xm, T* g_q) {
+                              const T* __restrict__ gF0, T cutoff, T width, int B, int N, int M, T* g_xm, T* g_q) {
   const int bm = blockIdx.x * blockDim.x + threadIdx.x;
   if (bm >= B * M) return;
   const int b = bm / M;
@@ -175,7 +210,7 @@ __global__ void bwd_mm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
     T dd[3], dq, ds, dqc, dqv;
     T d[3] = {y0 - xq[bn * 3], y1 - xq[bn * 3 + 1], y2 - xq[bn * 3 + 2]};
     min_image<T>(d, C, I);
-    pair_grad<T>(d[0], d[1], d[2], qm, s[bn], qc[bn], qv[bn], ge, gf, gf0, dd, dq, ds, dqc, dqv);
+    pair_grad_switched<T>(d, qm, s[bn], qc[bn], qv[bn], ge, gf, gf0, cutoff, width, dd, dq, ds, dqc, dqv);
     a[0] += dd[0]; a[1] += dd[1]; a[2] += dd[2]; a[3] += dq;
   }
   for (int k = 0; k < 3; ++k) g_xm[bm * 3 + k] = a[k];
@@ -195,7 +230,8 @@ void check_cell(const torch::Tensor& xq, const torch::Tensor& cell, const torch:
 
 std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
                                          const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in,
-                                         const torch::Tensor& cell_in, const torch::Tensor& inv_cell_in) {
+                                         const torch::Tensor& cell_in, const torch::Tensor& inv_cell_in,
+                                         double cutoff, double switch_width) {
   torch::Tensor xq = xq_in;
   torch::Tensor xm = xm_in;
   torch::Tensor q = q_in;
@@ -217,7 +253,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(
     fwd_kernel<scalar_t><<<B * N, THREADS, THREADS * 7 * sizeof(scalar_t), stream>>>(
         xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
         qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), cell.data_ptr<scalar_t>(),
-        inv_cell.data_ptr<scalar_t>(), N, M, e_rows.data_ptr<scalar_t>(), fields.data_ptr<scalar_t>(), F0.data_ptr<scalar_t>());
+        inv_cell.data_ptr<scalar_t>(), scalar_t(cutoff), scalar_t(switch_width), N, M, e_rows.data_ptr<scalar_t>(), fields.data_ptr<scalar_t>(), F0.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
   });
   return {e_rows.sum(1), fields, F0};
@@ -226,7 +262,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(
 std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_bwd_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
                                           const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in,
                                           const torch::Tensor& cell_in, const torch::Tensor& inv_cell_in,
-                                          const torch::Tensor& gE_in, const torch::Tensor& gF_in, const torch::Tensor& gF0_in) {
+                                          double cutoff, double switch_width, const torch::Tensor& gE_in, const torch::Tensor& gF_in, const torch::Tensor& gF0_in) {
   torch::Tensor xq = xq_in;
   torch::Tensor xm = xm_in;
   torch::Tensor q = q_in;
@@ -252,14 +288,14 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
     bwd_qm_kernel<scalar_t><<<B * N, THREADS, THREADS * 6 * sizeof(scalar_t), stream>>>(
         xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
         qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), cell.data_ptr<scalar_t>(),
-        inv_cell.data_ptr<scalar_t>(), gE.data_ptr<scalar_t>(), gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), N, M, g_xq.data_ptr<scalar_t>(),
+        inv_cell.data_ptr<scalar_t>(), gE.data_ptr<scalar_t>(), gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), scalar_t(cutoff), scalar_t(switch_width), N, M, g_xq.data_ptr<scalar_t>(),
         g_s.data_ptr<scalar_t>(), g_qc.data_ptr<scalar_t>(), g_qv.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     const int blocks = (B * M + THREADS - 1) / THREADS;
     bwd_mm_kernel<scalar_t><<<blocks, THREADS, 0, stream>>>(
         xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
         qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), cell.data_ptr<scalar_t>(),
-        inv_cell.data_ptr<scalar_t>(), gE.data_ptr<scalar_t>(), gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), B, N, M, g_xm.data_ptr<scalar_t>(), g_q.data_ptr<scalar_t>());
+        inv_cell.data_ptr<scalar_t>(), gE.data_ptr<scalar_t>(), gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), scalar_t(cutoff), scalar_t(switch_width), B, N, M, g_xm.data_ptr<scalar_t>(), g_q.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
   });
   return {g_xq, g_xm, g_q, g_s, g_qc, g_qv};

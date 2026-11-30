@@ -1900,7 +1900,8 @@ def test_emle_fused_ops(device, alpha_mode, method):
     """
     Check that a TorchScript EMLE model using the fused operators gives the
     same energies and gradients as the standard model (float64), with and
-    without a periodic cell, and finite gradients for a zero-padded batch.
+    without a periodic cell, cutoff and switching function, and finite
+    gradients for a zero-padded batch.
     """
     _require_fused_ops(device)
     device = torch.device(device)
@@ -1923,17 +1924,20 @@ def test_emle_fused_ops(device, alpha_mode, method):
     kwargs = dict(
         alpha_mode=alpha_mode,
         method=method,
+        cutoff=6.0,
         device=device,
         dtype=torch.float64,
     )
     reference = EMLE(**kwargs)
     model = torch.jit.script(EMLE(use_fused_ops=True, **kwargs))
 
-    def run(m, cell=None):
+    def run(m, cell=None, preprocess=False, use_switching_function=False):
         x = xyz_qm.clone().requires_grad_(True)
         y = xyz_mm.clone().requires_grad_(True)
         q = charges_mm.clone().requires_grad_(True)
-        energy = m(atomic_numbers, q, x, y, cell)
+        energy = m(
+            atomic_numbers, q, x, y, cell, 0, None, preprocess, use_switching_function
+        )
         weights = torch.tensor([[1.3], [0.7]], dtype=torch.float64, device=device)
         grads = torch.autograd.grad((energy * weights).sum(), (x, y, q))
         return (energy,) + grads
@@ -1956,6 +1960,13 @@ def test_emle_fused_ops(device, alpha_mode, method):
         assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
         assert torch.isfinite(a).all()
     assert not torch.allclose(result_pbc[0], result[0])
+
+    # The cutoff applied to each pair, as a step or with switching.
+    for use_switching_function in (False, True):
+        flags = (True, use_switching_function)
+        for a, b in zip(run(model, cell, *flags), run(reference, cell, *flags)):
+            assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
+            assert torch.isfinite(a).all()
 
     # A single cell with a batch dimension is used for every configuration.
     for a, b in zip(run(model, cell.unsqueeze(0)), expected_pbc):
