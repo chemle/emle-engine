@@ -1,3 +1,4 @@
+import io
 import os
 
 import numpy
@@ -414,6 +415,118 @@ def test_mace(alpha_mode, mace_model, atomic_numbers, charges_mm, xyz_qm, xyz_mm
 
 @pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
 @pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+def test_mace_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that MACEEMLE models can be created with a non-default dtype.
+    """
+    try:
+        model = MACEEMLE(dtype=torch.float64)
+    except RuntimeError as e:
+        pytest.skip(f"MACE model unavailable: {e}")
+
+    energy = model(
+        atomic_numbers,
+        charges_mm.to(torch.float64),
+        xyz_qm.detach().to(torch.float64),
+        xyz_mm.detach().to(torch.float64),
+    )
+    assert energy.dtype == torch.float64
+
+
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+@pytest.mark.parametrize("script", [False, True])
+def test_mace_node_attrs(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the MACE node attributes match MACE's own one-hot encoding, and
+    that unsupported elements raise an error.
+    """
+    from mace.tools import torch_tools, utils
+
+    from emle.models._mace import _get_node_attrs
+
+    try:
+        model = MACEEMLE()
+    except RuntimeError as e:
+        pytest.skip(f"MACE model unavailable: {e}")
+
+    z_table = utils.AtomicNumberTable(model._z_table)
+    indices = utils.atomic_numbers_to_indices(atomic_numbers.cpu().numpy(), z_table)
+    expected = torch_tools.to_one_hot(
+        torch.tensor(indices, dtype=torch.long).unsqueeze(-1), len(z_table)
+    )
+
+    func = torch.jit.script(_get_node_attrs) if script else _get_node_attrs
+    node_attrs = func(
+        atomic_numbers, model._z_to_index, model._num_elements, torch.float32, False
+    )
+    assert torch.equal(node_attrs.cpu(), expected.to(torch.float32))
+
+    if script:
+        model = torch.jit.script(model)
+
+    # Lithium isn't supported by MACE-OFF23.
+    unsupported = atomic_numbers.clone()
+    unsupported[0] = 3
+    with pytest.raises((ValueError, torch.jit.Error), match="does not support"):
+        model(unsupported, charges_mm, xyz_qm, xyz_mm)
+
+
+def _create_mace_model(joint, **kwargs):
+    """
+    Create a MACEEMLE or MACEEMLEJoint model, skipping the test if the model
+    is unavailable.
+    """
+    if joint:
+        if not has_emle_mace:
+            pytest.skip("emle-mace not installed")
+        if not has_emle_mace_model:
+            pytest.skip("Test emle-mace model not found")
+        kwargs.pop("dense_aev", None)
+        try:
+            return MACEEMLEJoint(mace_model=MACE_EMLE_MODEL, **kwargs)
+        except RuntimeError as e:
+            pytest.skip(f"MACEEMLEJoint model unavailable: {e}")
+    try:
+        return MACEEMLE(**kwargs)
+    except RuntimeError as e:
+        pytest.skip(f"MACE model unavailable: {e}")
+
+
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+@pytest.mark.parametrize("joint", [False, True])
+@pytest.mark.parametrize("script", [False, True])
+def test_mace_dense_graph(joint, script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that passing all pairs of QM atoms to MACE gives the same energies
+    and gradients as the neighbour list.
+    """
+    reference = _create_mace_model(joint, dtype=torch.float64)
+    model = _create_mace_model(joint, dense_graph=True, dtype=torch.float64)
+    if script:
+        model = torch.jit.script(model)
+
+    batch = (
+        atomic_numbers.unsqueeze(0).repeat(2, 1),
+        charges_mm.to(torch.float64).unsqueeze(0).repeat(2, 1),
+        xyz_qm.detach().to(torch.float64).unsqueeze(0).repeat(2, 1, 1),
+        xyz_mm.detach().to(torch.float64).unsqueeze(0).repeat(2, 1, 1),
+    )
+
+    def run(m):
+        z, q, x, y = batch
+        x = x.clone().requires_grad_(True)
+        y = y.clone().requires_grad_(True)
+        energy = m(z, q, x, y)
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y))
+
+    for a, b in zip(run(model), run(reference)):
+        assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
 def test_mace_pickle(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
     Check that a MACEEMLE model can be pickled and still gives the same energy.
@@ -800,6 +913,391 @@ def test_deepmd_cutoff(
     )
 
 
+@pytest.mark.parametrize("script", [False, True])
+def test_preprocess_function(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the public preprocess function matches the pre-processing
+    performed by EMLE.forward.
+    """
+    cutoff = 6.0
+    box_length = 30.0
+    cell = box_length * torch.eye(3, dtype=xyz_qm.dtype, device=xyz_qm.device)
+
+    model = EMLE(cutoff=cutoff, dtype=dtype, device=device)
+    func = torch.jit.script(preprocess) if script else preprocess
+
+    # Split the QM region across the periodic boundary.
+    xyz_qm = xyz_qm.detach().clone()
+    xyz_qm[-1, 0] += box_length
+    xyz_mm = xyz_mm.detach()
+
+    for use_switching_function in (False, True):
+        energy_ref = model(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            preprocess=True,
+            use_switching_function=use_switching_function,
+        )
+
+        x, y, q = func(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            cutoff,
+            use_switching_function=use_switching_function,
+        )
+        energy = model(atomic_numbers, q, x, y, cell)
+        assert torch.allclose(energy, energy_ref)
+
+        # Batched inputs with a batched cell.
+        z_batch = atomic_numbers.unsqueeze(0).repeat(2, 1)
+        q_batch = charges_mm.unsqueeze(0).repeat(2, 1)
+        x_batch = xyz_qm.unsqueeze(0).repeat(2, 1, 1)
+        y_batch = xyz_mm.unsqueeze(0).repeat(2, 1, 1)
+        cell_batch = cell.unsqueeze(0).repeat(2, 1, 1)
+
+        energy_ref = model(
+            z_batch,
+            q_batch,
+            x_batch,
+            y_batch,
+            cell_batch,
+            preprocess=True,
+            use_switching_function=use_switching_function,
+        )
+
+        x, y, q = func(
+            z_batch,
+            q_batch,
+            x_batch,
+            y_batch,
+            cell_batch,
+            cutoff,
+            use_switching_function=use_switching_function,
+        )
+        energy = model(z_batch, q, x, y, cell_batch)
+        assert torch.allclose(energy, energy_ref)
+
+
+@pytest.mark.parametrize("precision", [torch.float32, torch.float64])
+def test_switching_vanishing_width(precision):
+    """
+    Check that a switching width too small to resolve gives a hard cutoff,
+    rather than NaN, at the cutoff.
+    """
+    from emle.models._utils import _switching_function
+
+    r = torch.tensor([2.9, 3.0, 3.1], dtype=precision, device=device)
+    switch = _switching_function(r, 3.0, 1e-17)
+    expected = torch.tensor([1.0, 1.0, 0.0], dtype=precision, device=device)
+    assert torch.equal(switch, expected)
+
+
+@pytest.mark.parametrize("use_fused_ops", [False, True])
+def test_mm_atom_on_qm_atom(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that a zero-charge MM atom on top of a QM atom, e.g. padding at the
+    origin, gives finite energies and gradients and changes nothing.
+    """
+    if use_fused_ops:
+        _require_fused_ops(torch.device(device).type)
+    model = EMLE(use_fused_ops=use_fused_ops, dtype=torch.float64, device=device)
+
+    # Move the first QM atom to the origin.
+    origin = xyz_qm.detach()[0].to(torch.float64)
+    xyz_qm = xyz_qm.detach().to(torch.float64) - origin
+    xyz_mm = xyz_mm.detach().to(torch.float64) - origin
+    charges_mm = charges_mm.to(torch.float64)
+    n_mm = xyz_mm.shape[0]
+
+    def run(y, q):
+        x = xyz_qm.clone().requires_grad_()
+        y = y.clone().requires_grad_()
+        q = q.clone().requires_grad_()
+        energy = model(atomic_numbers, q, x, y)
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y, q))
+
+    pad = torch.zeros(1, 3, dtype=torch.float64, device=device)
+    result = run(torch.cat((xyz_mm, pad)), torch.cat((charges_mm, pad[:, 0])))
+    expected = run(xyz_mm, charges_mm)
+
+    for a in result:
+        assert torch.isfinite(a).all()
+    assert torch.allclose(result[0], expected[0], rtol=1e-10, atol=1e-12)
+    assert torch.allclose(result[1], expected[1], rtol=1e-10, atol=1e-12)
+    assert torch.allclose(result[2][:n_mm], expected[2], rtol=1e-10, atol=1e-12)
+    assert torch.allclose(result[3][:n_mm], expected[3], rtol=1e-10, atol=1e-12)
+
+
+def _create_cutoff_model(name, **kwargs):
+    """
+    Create a model for the set_cutoff tests, skipping if it is unavailable.
+    """
+    if name == "EMLE":
+        return EMLE(**kwargs)
+    if name == "ANI2xEMLE":
+        return ANI2xEMLE(**kwargs)
+    if not (has_mace and has_e3nn):
+        pytest.skip("mace-torch not installed")
+    return _create_mace_model(False, **kwargs)
+
+
+@pytest.mark.parametrize("name", ["EMLE", "ANI2xEMLE", "MACEEMLE"])
+@pytest.mark.parametrize("script", [False, True])
+def test_set_cutoff(name, script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that a model gives the same energies and forces after set_cutoff as
+    a model created with the same cutoff and switching width.
+    """
+    kwargs = dict(dtype=torch.float64, device=device)
+    model = _create_cutoff_model(name, cutoff=12.0, switch_width=0.2, **kwargs)
+    model.set_cutoff(6.0, 0.1)
+    reference = _create_cutoff_model(name, cutoff=6.0, switch_width=0.1, **kwargs)
+
+    assert (model.cutoff, model.switch_width) == (6.0, 0.1)
+    if name != "EMLE":
+        assert (model._emle.cutoff, model._emle.switch_width) == (6.0, 0.1)
+
+    if script:
+        buffer = io.BytesIO()
+        torch.jit.save(torch.jit.script(model), buffer)
+        buffer.seek(0)
+        model = torch.jit.load(buffer)
+
+    cell = 14.0 * torch.eye(3, dtype=torch.float64, device=device)
+
+    def run(m, preprocess, use_switching_function):
+        x = xyz_qm.detach().to(torch.float64).requires_grad_()
+        y = xyz_mm.detach().to(torch.float64).requires_grad_()
+        energy = m(
+            atomic_numbers,
+            charges_mm.to(torch.float64),
+            x,
+            y,
+            cell=cell,
+            preprocess=preprocess,
+            use_switching_function=use_switching_function,
+        )
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y))
+
+    for preprocess in (False, True):
+        for use_switching_function in (False, True):
+            flags = (preprocess, use_switching_function)
+            for a, b in zip(run(model, *flags), run(reference, *flags)):
+                assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("name", ["EMLE", "ANI2xEMLE", "MACEEMLE"])
+def test_set_cutoff_values(name):
+    """
+    Check that set_cutoff keeps the switching width when it isn't given,
+    rejects invalid values, and that the model and any inner EMLE model
+    report the same values.
+    """
+    model = _create_cutoff_model(name, cutoff=12.0, switch_width=0.2, device=device)
+
+    def values():
+        result = (model.cutoff, model.switch_width)
+        if name != "EMLE":
+            assert (model._emle.cutoff, model._emle.switch_width) == result
+        return result
+
+    model.set_cutoff(8)
+    assert values() == (8.0, 0.2)
+    assert isinstance(model.cutoff, float)
+
+    for cutoff, switch_width, error in (
+        (0.0, None, ValueError),
+        (-1.0, None, ValueError),
+        ("8", None, TypeError),
+        (8.0, 0.0, ValueError),
+        (8.0, -0.1, ValueError),
+        (8.0, 1.5, ValueError),
+        (8.0, "0.1", TypeError),
+    ):
+        with pytest.raises(error):
+            model.set_cutoff(cutoff, switch_width)
+        assert values() == (8.0, 0.2)
+
+    model.set_cutoff(None)
+    assert values() == (None, 0.2)
+
+
+def test_switching_inner_region(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the switching function doesn't change the energy when every
+    QM/MM pair is closer than the start of the switching region.
+    """
+    model = EMLE(cutoff=1000.0, dtype=torch.float64, device=device)
+    args = (
+        atomic_numbers,
+        charges_mm.to(torch.float64),
+        xyz_qm.detach().to(torch.float64),
+        xyz_mm.detach().to(torch.float64),
+    )
+    energy = model(*args, use_switching_function=True)
+    energy_ref = model(*args)
+    assert torch.allclose(energy, energy_ref, rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.parametrize("script", [False, True])
+def test_box_too_small(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that a warning is given once when half the smallest perpendicular
+    box width doesn't exceed the cutoff plus the radius of the QM region, and
+    that an error is raised for a singular cell that isn't zero.
+    """
+    import warnings
+
+    if script and torch.device(device).type == "cuda":
+        pytest.skip("The cell isn't checked by scripted models on CUDA")
+
+    # The QM region has a radius of about 4.5 A, so a 6 A cutoff needs half
+    # the box width to exceed about 10.5 A.
+    def run(box_length):
+        model = EMLE(cutoff=6.0, dtype=dtype, device=device)
+        if script:
+            model = torch.jit.script(model)
+        cell = box_length * torch.eye(3, dtype=dtype, device=device)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for _ in range(2):
+                model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, preprocess=True)
+        return [w for w in caught if "radius of the QM region" in str(w.message)]
+
+    assert len(run(20.0)) == 1
+    assert len(run(24.0)) == 0
+
+    model = EMLE(cutoff=6.0, dtype=dtype, device=device)
+    if script:
+        model = torch.jit.script(model)
+    slab = torch.diag(torch.tensor([30.0, 30.0, 0.0], dtype=dtype, device=device))
+    with pytest.raises((ValueError, torch.jit.Error), match="must not be singular"):
+        model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, slab, preprocess=True)
+
+
+@pytest.mark.parametrize("script", [False, True])
+@pytest.mark.parametrize("subnormal", [False, True])
+def test_singular_cell(script, subnormal, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that a singular cell, either zero or of subnormal values, is
+    treated as non-periodic.
+    """
+    model = EMLE(cutoff=6.0, dtype=dtype, device=device)
+    if script:
+        model = torch.jit.script(model)
+
+    cell = torch.zeros(3, 3, dtype=dtype, device=device)
+    if subnormal:
+        tiny = torch.finfo(dtype).tiny
+        cell = tiny * torch.tensor(
+            [[0.5, -0.25, 0.125], [0.0625, 0.5, -0.03125], [0.25, 0.0, 0.5]],
+            dtype=dtype,
+            device=device,
+        )
+        assert (cell.abs() < tiny).all()
+
+    def run(c):
+        x = xyz_qm.detach().clone().requires_grad_()
+        y = xyz_mm.detach().clone().requires_grad_()
+        energy = model(
+            atomic_numbers,
+            charges_mm,
+            x,
+            y,
+            c,
+            preprocess=True,
+            use_switching_function=True,
+        )
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y))
+
+    for a, b in zip(run(cell), run(None)):
+        assert torch.isfinite(a).all()
+        assert torch.allclose(a, b, rtol=1e-4, atol=1e-6)
+
+
+def test_cell_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the cell is converted to the dtype of the model.
+    """
+    model = EMLE(cutoff=6.0, dtype=torch.float64, device=device)
+    cell = 30.0 * torch.eye(3, dtype=torch.float32, device=device)
+    args = (
+        atomic_numbers,
+        charges_mm.to(torch.float64),
+        xyz_qm.detach().to(torch.float64),
+        xyz_mm.detach().to(torch.float64),
+    )
+
+    for preprocess in (False, True):
+        energy = model(*args, cell, preprocess=preprocess, use_switching_function=True)
+        energy_ref = model(
+            *args,
+            cell.to(torch.float64),
+            preprocess=preprocess,
+            use_switching_function=True,
+        )
+        assert torch.equal(energy, energy_ref)
+
+
+@pytest.mark.skipif(not has_sire, reason="sire is not installed")
+def test_static_energy_sire():
+    """
+    Check the static embedding energy of Sire's alanine dipeptide test system
+    with pre-processing and switching, which re-image the MM atoms about the
+    QM region centre and switch each MM charge by its distance to the nearest
+    QM atom.
+    """
+    import ase
+
+    import sire as sr
+
+    mols = sr.load_test_files("ala.crd", "ala.top")
+    atomic_numbers = torch.tensor(
+        [element.num_protons() for element in mols[0].property("element")],
+        dtype=torch.int64,
+        device=device,
+    )
+    xyz_qm = torch.tensor(sr.io.get_coords_array(mols[0]), dtype=dtype, device=device)
+    mm_atoms = mols["water"].atoms()
+    charges_mm = torch.tensor(
+        [atom.property("charge").value() for atom in mm_atoms],
+        dtype=dtype,
+        device=device,
+    )
+    xyz_mm = torch.tensor(sr.io.get_coords_array(mm_atoms), dtype=dtype, device=device)
+    dims = mols.property("space").dimensions()
+    cell = torch.diag(
+        torch.tensor(
+            [dims.x().value(), dims.y().value(), dims.z().value()],
+            dtype=dtype,
+            device=device,
+        )
+    )
+
+    model = EMLE(cutoff=7.5, switch_width=0.2, dtype=dtype, device=device)
+    energy = model(
+        atomic_numbers,
+        charges_mm,
+        xyz_qm,
+        xyz_mm,
+        cell,
+        preprocess=True,
+        use_switching_function=True,
+    )
+
+    # Applying the cutoff and switching to each QM/MM pair instead gives
+    # -1667 or +683 kJ/mol.
+    hartree_to_kj_mol = ase.units.Hartree / ase.units.kJ * ase.units.mol
+    static = energy[0].sum().item() * hartree_to_kj_mol
+    assert abs(static + 97.95) < 1.0
+
+
 @pytest.mark.skipif(not has_sire, reason="sire is not installed")
 @pytest.mark.parametrize("use_switching_function", [False, True])
 def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
@@ -987,6 +1485,47 @@ def test_emle_dense_aev():
     assert torch.allclose(g, g_ref, rtol=1e-10, atol=1e-12)
 
 
+@pytest.mark.parametrize("model_class", [EMLE, ANI2xEMLE])
+@pytest.mark.parametrize("dense_aev", [False, True])
+def test_padded_gradients(model_class, dense_aev):
+    """
+    Check that a zero-padded batch gives the same energies and gradients as
+    the unpadded configurations, with zero gradients for the padding atoms.
+    """
+    dtype = torch.float64
+    z = torch.tensor(numpy.load("tests/input/atomic_numbers.npy"))
+    xyz_qm = torch.tensor(numpy.load("tests/input/xyz_qm.npy"), dtype=dtype)
+    xyz_mm = torch.tensor(numpy.load("tests/input/xyz_mm.npy"), dtype=dtype)
+    charges_mm = torch.tensor(numpy.load("tests/input/charges_mm.npy"), dtype=dtype)
+    n = 15
+
+    model = torch.jit.script(
+        model_class(device=torch.device("cpu"), dtype=dtype, dense_aev=dense_aev)
+    )
+
+    def run(atomic_numbers, x, y, q):
+        x = x.clone().requires_grad_(True)
+        y = y.clone().requires_grad_(True)
+        energy = model(atomic_numbers, q, x, y)
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y))
+
+    # A batch of the molecule and a zero-padded fragment of it.
+    atomic_numbers = torch.stack([z, z])
+    atomic_numbers[1, n:] = -1
+    x = torch.stack([xyz_qm, xyz_qm])
+    x[1, n:] = 0.0
+    y = torch.stack([xyz_mm, xyz_mm])
+    q = torch.stack([charges_mm, charges_mm])
+    energy, grad_qm, grad_mm = run(atomic_numbers, x, y, q)
+
+    for i, size in enumerate((len(z), n)):
+        expected = run(z[:size], xyz_qm[:size], xyz_mm, charges_mm)
+        assert torch.allclose(energy[:, i], expected[0][:, 0], rtol=1e-10, atol=1e-12)
+        assert torch.allclose(grad_qm[i, :size], expected[1], rtol=1e-10, atol=1e-12)
+        assert torch.allclose(grad_mm[i], expected[2], rtol=1e-10, atol=1e-12)
+    assert torch.all(grad_qm[1, n:] == 0.0)
+
+
 def _require_fused_ops(device):
     """
     Build the fused operators, failing if they can't be built, and skip if
@@ -1000,7 +1539,10 @@ def _require_fused_ops(device):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 @pytest.mark.parametrize("use_fused_ops", [False, True])
-def test_emle_cuda_graph(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+@pytest.mark.parametrize("preprocess", [False, True])
+def test_emle_cuda_graph(
+    use_fused_ops, preprocess, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
     """
     Check that a TorchScript EMLE model with dense AEVs, or with the fused
     operators, can be captured in a CUDA graph, and that replaying the graph
@@ -1011,10 +1553,15 @@ def test_emle_cuda_graph(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, xyz_
     device = torch.device("cuda")
     z = atomic_numbers.to(device)
     q = charges_mm.to(device)
-    reference = EMLE(device=device)
+    cutoff = 6.0 if preprocess else None
+    cell = None
+    if preprocess:
+        cell = 30.0 * torch.eye(3, dtype=xyz_qm.dtype, device=device)
+    reference = EMLE(device=device, cutoff=cutoff)
     model = torch.jit.script(
         EMLE(
             device=device,
+            cutoff=cutoff,
             dense_aev=not use_fused_ops,
             use_fused_ops=use_fused_ops,
         )
@@ -1024,7 +1571,7 @@ def test_emle_cuda_graph(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, xyz_
     y = xyz_mm.detach().clone().to(device).requires_grad_(True)
 
     def step():
-        energy = model(z, q, x, y).sum()
+        energy = model(z, q, x, y, cell, 0, None, preprocess, preprocess).sum()
         return (energy,) + torch.autograd.grad(energy, (x, y))
 
     # Warm up on a side stream, as required before capture.
@@ -1047,7 +1594,213 @@ def test_emle_cuda_graph(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, xyz_
 
     x_ref = x.detach().clone().requires_grad_(True)
     y_ref = y.detach().clone().requires_grad_(True)
-    energy = reference(z, q, x_ref, y_ref).sum()
+    energy = reference(z, q, x_ref, y_ref, cell, 0, None, preprocess, preprocess)
+    energy = energy.sum()
+    expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref))
+    for a, b in zip(outputs, expected):
+        assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
+
+
+@pytest.mark.parametrize("use_fused_ops", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_ani2x_capturable(
+    use_fused_ops, dtype, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that the capturable in vacuo path of ANI2xEMLE, with dense AEVs or
+    the fused operators, gives the same energies and gradients as TorchANI.
+    """
+    if use_fused_ops:
+        _require_fused_ops("cpu")
+    reference = torch.jit.script(ANI2xEMLE(dtype=dtype))
+    model = torch.jit.script(
+        ANI2xEMLE(dtype=dtype, dense_aev=not use_fused_ops, use_fused_ops=use_fused_ops)
+    )
+
+    atol = 1e-5 if dtype == torch.float32 else 1e-10
+
+    # A batch of the molecule and a zero-padded fragment of it.
+    z = atomic_numbers.unsqueeze(0).repeat(2, 1)
+    z[1, -4:] = -1
+    q = charges_mm.to(dtype).unsqueeze(0).repeat(2, 1)
+    x = xyz_qm.detach().to(dtype).unsqueeze(0).repeat(2, 1, 1)
+    x[1, -4:] = 0.0
+    y = xyz_mm.detach().to(dtype).unsqueeze(0).repeat(2, 1, 1)
+
+    results = []
+    for m in (reference, model):
+        x_m = x.clone().requires_grad_(True)
+        y_m = y.clone().requires_grad_(True)
+        energy = m(z, q, x_m, y_m)
+        results.append((energy,) + torch.autograd.grad(energy.sum(), (x_m, y_m)))
+    for a, b in zip(*results):
+        assert torch.allclose(a, b, rtol=0.0, atol=atol)
+        assert torch.isfinite(b).all()
+
+
+def test_ani2x_capturable_buffers():
+    """
+    Check that the element map of the capturable ANI2xEMLE path is a buffer,
+    so that TorchScript models move it between devices, and that it isn't
+    saved in the state dict.
+    """
+    model = ANI2xEMLE(dense_aev=True, device=device)
+    assert "_elem_idx_map" in dict(model.named_buffers())
+    assert "_elem_idx_map" in dict(torch.jit.script(model).named_buffers())
+    assert "_elem_idx_map" not in model.state_dict()
+
+
+@pytest.mark.parametrize("script", [False, True])
+def test_ani2x_capturable_elements(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that the capturable ANI2xEMLE path rejects unsupported elements.
+    """
+    if script and torch.device(device).type == "cuda":
+        pytest.skip("Elements aren't checked by scripted capturable models on CUDA")
+
+    model = ANI2xEMLE(dense_aev=True, device=device)
+    if script:
+        model = torch.jit.script(model)
+
+    # Sodium isn't supported by ANI2x.
+    unsupported = atomic_numbers.clone()
+    unsupported[0] = 11
+    with pytest.raises((ValueError, torch.jit.Error), match="does not support"):
+        model(unsupported, charges_mm, xyz_qm, xyz_mm)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.parametrize("use_fused_ops", [False, True])
+@pytest.mark.parametrize("preprocess", [False, True])
+@pytest.mark.parametrize("script", [False, True])
+def test_ani2x_cuda_graph(
+    use_fused_ops, preprocess, script, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that an ANI2xEMLE model with dense AEVs, or with the fused
+    operators, can be captured in a CUDA graph, with or without TorchScript,
+    and that replaying the graph for new coordinates gives the same energy
+    and forces as the standard model.
+    """
+    if use_fused_ops:
+        _require_fused_ops("cuda")
+    device = torch.device("cuda")
+    z = atomic_numbers.to(device)
+    q = charges_mm.to(device)
+    cutoff = 6.0 if preprocess else None
+    cell = None
+    if preprocess:
+        cell = 30.0 * torch.eye(3, dtype=xyz_qm.dtype, device=device)
+    reference = ANI2xEMLE(device=device, cutoff=cutoff)
+    model = ANI2xEMLE(
+        device=device,
+        cutoff=cutoff,
+        dense_aev=not use_fused_ops,
+        use_fused_ops=use_fused_ops,
+    )
+    if script:
+        model = torch.jit.script(model)
+
+    x = xyz_qm.detach().clone().to(device).requires_grad_(True)
+    y = xyz_mm.detach().clone().to(device).requires_grad_(True)
+
+    def step():
+        energy = model(z, q, x, y, cell, 0, preprocess, preprocess).sum()
+        return (energy,) + torch.autograd.grad(energy, (x, y))
+
+    # Warm up on a side stream, as required before capture.
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            step()
+    torch.cuda.current_stream().wait_stream(stream)
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = step()
+
+    # Replay with displaced coordinates.
+    with torch.no_grad():
+        x.add_(0.01)
+        y.sub_(0.01)
+    graph.replay()
+
+    x_ref = x.detach().clone().requires_grad_(True)
+    y_ref = y.detach().clone().requires_grad_(True)
+    energy = reference(z, q, x_ref, y_ref, cell, 0, preprocess, preprocess)
+    energy = energy.sum()
+    expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref))
+    for a, b in zip(outputs, expected):
+        assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+@pytest.mark.parametrize("joint", [False, True])
+@pytest.mark.parametrize("use_fused_ops", [False, True])
+@pytest.mark.parametrize("preprocess", [False, True])
+@pytest.mark.parametrize("script", [False, True])
+def test_mace_cuda_graph(
+    joint, use_fused_ops, preprocess, script, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that MACEEMLE and MACEEMLEJoint models with a dense graph can be
+    captured in a CUDA graph, with or without TorchScript, and that replaying
+    the graph for new coordinates gives the same energy and forces as the
+    standard model.
+    """
+    if use_fused_ops:
+        _require_fused_ops("cuda")
+    device = torch.device("cuda")
+    z = atomic_numbers.to(device)
+    q = charges_mm.to(device)
+    cutoff = 6.0 if preprocess else None
+    cell = None
+    if preprocess:
+        cell = 30.0 * torch.eye(3, dtype=xyz_qm.dtype, device=device)
+    reference = _create_mace_model(joint, device=device, cutoff=cutoff)
+    model = _create_mace_model(
+        joint,
+        device=device,
+        cutoff=cutoff,
+        dense_graph=True,
+        dense_aev=not use_fused_ops,
+        use_fused_ops=use_fused_ops,
+    )
+    if script:
+        model = torch.jit.script(model)
+
+    x = xyz_qm.detach().clone().to(device).requires_grad_(True)
+    y = xyz_mm.detach().clone().to(device).requires_grad_(True)
+
+    def step():
+        energy = model(z, q, x, y, cell, 0, preprocess, preprocess).sum()
+        return (energy,) + torch.autograd.grad(energy, (x, y))
+
+    # Warm up on a side stream, as required before capture.
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            step()
+    torch.cuda.current_stream().wait_stream(stream)
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = step()
+
+    # Replay with displaced coordinates.
+    with torch.no_grad():
+        x.add_(0.01)
+        y.sub_(0.01)
+    graph.replay()
+
+    x_ref = x.detach().clone().requires_grad_(True)
+    y_ref = y.detach().clone().requires_grad_(True)
+    energy = reference(z, q, x_ref, y_ref, cell, 0, preprocess, preprocess)
+    energy = energy.sum()
     expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref))
     for a, b in zip(outputs, expected):
         assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
@@ -1112,9 +1865,7 @@ def test_emle_fused_ops(device, alpha_mode, method):
     expected = run(reference)
     result = run(model)
     for a, b in zip(result, expected):
-        # The standard model gives NaN gradients for the padded configuration.
-        finite = torch.isfinite(b)
-        assert torch.allclose(a[finite], b[finite], rtol=1e-10, atol=1e-12)
+        assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
         assert torch.isfinite(a).all()
 
     # Padding the MM region with zero charges at the origin, as Sire does,

@@ -15,7 +15,8 @@
 // T0(r, s) = (1 - (1 + r / (2 s)) exp(-r / s)) / r and
 // f1(r, S) = 1 - (1 + x + x^2 / 2) exp(-x), x = r / S
 // (the same expressions as EMLEBase._get_mesh_data, get_static_energy and
-// _get_mu_ind). The (N, M) pair terms are never stored.
+// _get_mu_ind). Pairs at zero distance are excluded. The (N, M) pair terms are
+// never stored.
 //
 // emle::aev(species, xyz, ...) -> (B, N, 1008) TorchANI-style AEVs (CUDA).
 #include <torch/extension.h>
@@ -57,6 +58,7 @@ void electrostatics_forward_cpu_impl(const Tensor& xq, const Tensor& xm, const T
         for (int64_t m = 0; m < M; ++m) {
           const double d0 = XM[b][m][0] - x0, d1 = XM[b][m][1] - x1, d2 = XM[b][m][2] - x2;
           const double r = std::sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+          if (r == 0.0) continue;
           const double qm = Q[b][m];
           const double R = 1.0 / (r + EPS);
           const double T0 = (1.0 - (1.0 + r / (sn * 2.0)) * std::exp(-r / sn)) / r;

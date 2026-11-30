@@ -51,6 +51,7 @@ __global__ void fwd_kernel(const T* __restrict__ xq, const T* __restrict__ xm, c
       const int bm = b * M + m;
       const T d0 = xm[bm * 3] - x0, d1 = xm[bm * 3 + 1] - x1, d2 = xm[bm * 3 + 2] - x2;
       const T r = sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+      if (r == T(0)) continue;
       const T qm = q[bm];
       const T R = T(1) / (r + T(EPS));
       const T T0 = (T(1) - (T(1) + r / (sn * T(2))) * dexp<T>(-r / sn)) / r;

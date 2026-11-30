@@ -48,6 +48,7 @@ class ORCAParser:
                 ".vac.orca":
                     ORCA output for gas phase calculation. If alpha=True, must
                     contain molecular dipolar polarizability tensor as well.
+
             The following files are required if decompose=True:
                 ".pc.orca":
                     ORCA output for calculation with point charges (PC).
@@ -62,6 +63,7 @@ class ORCAParser:
                 ".vac.orca":
                     ORCA output for gas phase calculation. If alpha=True, must
                     contain molecular dipolar polarizability tensor as well.
+
             All files must have numeric names (same number for the same structure).
 
         decompose: bool

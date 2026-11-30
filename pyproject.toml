@@ -73,7 +73,7 @@ emle = ["_csrc/*.cpp", "_csrc/*.cu"]
 include = ["emle", "emle.*"]
 
 [tool.setuptools_scm]
-version_scheme = "guess-next-dev"
+version_scheme = "release-branch-semver"
 
 # ------------------------------------------------------------------------ #
 #                            Pixi Workspace                                #
@@ -176,6 +176,7 @@ aimnet2 = { features = ["aimnet2", "dev"] }
 full = { features = ["deepmd", "xtb", "ambertools", "mace", "sire", "dev"] }
 sire = { features = ["sire", "dev"] }
 cuda = { features = ["cuda", "dev"] }
+mace-cuda = { features = ["mace", "cuda", "dev"] }
 docs = { features = ["docs"] }
 
 # ------------------------------------------------------------------------ #
