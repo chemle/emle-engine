@@ -86,8 +86,16 @@ def _cell_and_inverse(cell: _torch.Tensor) -> Tuple[_torch.Tensor, _torch.Tensor
     """
     # Released versions of Sire pass a near-zero cell of subnormal values, so
     # a singular cell is treated as non-periodic.
-    periodic = _is_periodic(cell).unsqueeze(-1).unsqueeze(-1)
-    inv_cell = _torch.linalg.inv_ex(cell)[0]
+    a, b, c = cell[..., 0, :], cell[..., 1, :], cell[..., 2, :]
+    bc = _torch.linalg.cross(b, c, dim=-1)
+    det = (a * bc).sum(dim=-1)
+    periodic = (_torch.isfinite(det) & (det.abs() > 1e-6)).unsqueeze(-1).unsqueeze(-1)
+    # Closed-form inverse: LU routines are slow for 3x3 matrices.
+    adj = _torch.stack(
+        (bc, _torch.linalg.cross(c, a, dim=-1), _torch.linalg.cross(a, b, dim=-1)),
+        dim=-1,
+    )
+    inv_cell = adj / _torch.where(periodic, det.unsqueeze(-1).unsqueeze(-1), 1.0)
     zero = _torch.zeros_like(cell)
     return _torch.where(periodic, cell, zero), _torch.where(periodic, inv_cell, zero)
 
@@ -108,8 +116,16 @@ def _is_periodic(cell: _torch.Tensor) -> _torch.Tensor:
     torch.Tensor (...)
         Whether each cell is periodic.
     """
-    volume = _torch.linalg.det(cell).abs()
+    volume = _det(cell).abs()
     return _torch.isfinite(volume) & (volume > 1e-6)
+
+
+def _det(cell: _torch.Tensor) -> _torch.Tensor:
+    """
+    The determinant of each 3x3 cell, in closed form.
+    """
+    a, b, c = cell[..., 0, :], cell[..., 1, :], cell[..., 2, :]
+    return (a * _torch.linalg.cross(b, c, dim=-1)).sum(dim=-1)
 
 
 def _minimum_image(
@@ -266,7 +282,7 @@ def _box_too_small(
             _torch.linalg.norm(_torch.linalg.cross(a, b), dim=-1),
         )
     )
-    half_width = 0.5 * _torch.linalg.det(cell).abs() / areas.max(dim=0).values
+    half_width = 0.5 * _det(cell).abs() / areas.max(dim=0).values
 
     # The largest distance of a QM atom from the centre of the QM region.
     mask = atomic_numbers > 0
