@@ -5,7 +5,8 @@ Changelog
 -----------------------------------------------------------------------------
 
 * Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
-* Use a closed-form determinant and inverse for the 3x3 cell, rather than LU-based `torch.linalg` routines, which are slow for small matrices. This speeds up preprocessing in CUDA graph replays by ~0.07 ms per call. [#120](https://github.com/chemle/emle-engine/pull/120).
+* Use a closed-form determinant and inverse for the 3x3 cell, rather than LU-based `torch.linalg` routines, which are slow for small matrices. This speeds up preprocessing in CUDA graph replays by ~0.07 ms per call [#120](https://github.com/chemle/emle-engine/pull/120).
+* Added `ANI2xEMLE.set_species` to restrict the capturable in vacuo networks to the elements present, avoiding evaluating every element's network for every atom. This speeds up the in vacuo model by ~1.5x for alanine dipeptide [#120](https://github.com/chemle/emle-engine/pull/120).
 
 [2.1.0](https://github.com/chemle/emle-engine/compare/v2.0.3...v2.1.0) - Nov 2026
 -----------------------------------------------------------------------------
