@@ -44,7 +44,7 @@ class Backend:
     model supports, as a tuple, or None for any value. The default is a
     neutral singlet in the ground state. Of the 'qm_charge', 'mult' and
     'state' arguments, those that 'calculate' takes are passed to it, or all
-    of them if it takes '**kwargs'.
+    of them if it takes ``**kwargs``.
     """
 
     def __init__(self, charges=(0,), mults=(1,), states=(0,)):

@@ -15,7 +15,7 @@ from torch import Tensor
 from typing import Optional, Tuple
 
 from ._emle import EMLE as _EMLE
-from ._utils import _apply_cutoff
+from ._utils import _apply_cutoff, _check_elements
 from . import _patches
 from ._emle_aev_computer import _cuaev_available
 
@@ -30,15 +30,148 @@ def _aev_hook(
     module._aev = output
 
 
+class _StackedLayer(_torch.nn.Module):
+    """
+    A linear layer of every species network of every ensemble member, with
+    the weights zero-padded to a common size and stacked.
+    """
+
+    def __init__(self, layers):
+        """
+        Constructor.
+
+        Parameters
+        ----------
+
+        layers: List[List[torch.nn.Linear]]
+            The layers, indexed by ensemble member then species.
+        """
+        super().__init__()
+
+        in_dim = max(layer.in_features for member in layers for layer in member)
+        out_dim = max(layer.out_features for member in layers for layer in member)
+        first = layers[0][0].weight
+        weight = _torch.zeros(
+            len(layers),
+            len(layers[0]),
+            in_dim,
+            out_dim,
+            dtype=first.dtype,
+            device=first.device,
+        )
+        bias = _torch.zeros(
+            len(layers),
+            len(layers[0]),
+            1,
+            out_dim,
+            dtype=first.dtype,
+            device=first.device,
+        )
+        with _torch.no_grad():
+            for i, member in enumerate(layers):
+                for j, layer in enumerate(member):
+                    weight[i, j, : layer.in_features, : layer.out_features] = (
+                        layer.weight.T
+                    )
+                    if layer.bias is not None:
+                        bias[i, j, 0, : layer.out_features] = layer.bias
+        self.register_buffer("weight", weight)
+        self.register_buffer("bias", bias)
+
+    def forward(self, x: Tensor) -> Tensor:
+        return _torch.matmul(x, self.weight) + self.bias
+
+
+class _StackedANINetworks(_torch.nn.Module):
+    """
+    Evaluate TorchANI's atomic networks without data-dependent shapes, so that
+    they can be captured in a CUDA graph. Every species network is evaluated
+    for every atom, and each atom's energy is then selected by its species.
+    """
+
+    def __init__(self, networks):
+        """
+        Constructor.
+
+        Parameters
+        ----------
+
+        networks: torchani.nn.Ensemble or torchani.nn.ANINetworks
+            The atomic networks of an ANI model.
+        """
+        super().__init__()
+
+        if hasattr(networks, "members"):
+            members = [networks.members[i] for i in networks.active_members_idxs]
+        else:
+            members = [networks]
+
+        nets = [list(member.atomics.values()) for member in members]
+        for member in nets:
+            for net in member:
+                if type(net.activation).__name__ != "TightCELU":
+                    raise ValueError(
+                        "Only ANI networks with CELU activations are supported"
+                    )
+                if len(net.layers) != len(nets[0][0].layers):
+                    raise ValueError(
+                        "All ANI networks must have the same number of layers"
+                    )
+
+        self._num_species = len(nets[0])
+        self._layers = _torch.nn.ModuleList(
+            [
+                _StackedLayer([[net.layers[i] for net in member] for member in nets])
+                for i in range(len(nets[0][0].layers))
+            ]
+            + [_StackedLayer([[net.final_layer for net in member] for member in nets])]
+        )
+
+    def forward(self, elem_idxs: Tensor, aev: Tensor) -> Tensor:
+        """
+        Compute the ensemble averaged energy.
+
+        Parameters
+        ----------
+
+        elem_idxs: torch.Tensor (N_BATCH, MAX_N_ATOMS)
+            The element indices (-1 for padding).
+
+        aev: torch.Tensor (N_BATCH, MAX_N_ATOMS, N_AEV_COMPONENTS)
+            The atomic environment vectors.
+
+        Returns
+        -------
+
+        energies: torch.Tensor (N_BATCH,)
+            The energies in Hartree.
+        """
+        n_batch, n_atoms = elem_idxs.shape
+        x = aev.reshape(1, 1, n_batch * n_atoms, aev.shape[-1])
+        n_layers = len(self._layers)
+        for i, layer in enumerate(self._layers):
+            x = layer(x)
+            if i < n_layers - 1:
+                x = _torch.nn.functional.celu(x, alpha=0.1)
+
+        onehot = (
+            elem_idxs.reshape(-1, 1)
+            == _torch.arange(self._num_species, device=elem_idxs.device)
+        ).to(x.dtype)
+        atomic = _torch.einsum("msn,ns->mn", x.squeeze(-1), onehot)
+
+        return atomic.reshape(-1, n_batch, n_atoms).sum(dim=2).mean(dim=0)
+
+
 class ANI2xEMLE(_torch.nn.Module):
     """
     Combined ANI2x and EMLE model. Predicts the in vacuo ANI2x energy along with
     static and induced EMLE energy components.
     """
 
-    # A TorchScript constant, so that the cuAEV strategy selection in forward
-    # is only compiled for ANI2x models that can use it.
-    __constants__ = ["_cuaev"]
+    # TorchScript constants, so that the cuAEV strategy selection and the
+    # capturable in vacuo path in forward are only compiled when used.
+    __constants__ = ["_cuaev", "_capturable"]
 
     # Class attributes.
 
@@ -46,6 +179,9 @@ class ANI2xEMLE(_torch.nn.Module):
     # we need to check for an object of type torch.nn.Module, and that it has
     # the required _is_emle attribute.
     _is_emle = True
+
+    # The properties are only available before the model is scripted.
+    __jit_unused_properties__ = ["cutoff", "switch_width"]
 
     def __init__(
         self,
@@ -58,6 +194,8 @@ class ANI2xEMLE(_torch.nn.Module):
         ani2x_model=None,
         cutoff=None,
         switch_width=0.2,
+        dense_aev=False,
+        use_fused_ops=False,
         device=None,
         dtype=None,
     ):
@@ -121,6 +259,20 @@ class ANI2xEMLE(_torch.nn.Module):
             requested) scales the MM charges smoothly to zero, i.e. the
             switching region is [(1 - switch_width) * cutoff, cutoff].
 
+        dense_aev: bool
+            Whether to compute the AEVs with a dense implementation (all atom
+            pairs and triples) instead of TorchANI, and evaluate the ANI2x
+            networks with fixed shapes. This gives the same results and
+            allows the model to be captured in a CUDA graph. See
+            :class:`emle.models.EMLE` for the limitations of the dense AEVs.
+
+        use_fused_ops: bool
+            Whether to use the fused C++/CUDA operators (see emle._ops) for the
+            QM/MM electrostatics and, on CUDA devices, the AEVs, and evaluate
+            the ANI2x networks with fixed shapes. This gives the same results
+            and allows the model to be captured in a CUDA graph. See
+            :class:`emle.models.EMLE` for the requirements.
+
         device: torch.device
             The device on which to run the model.
 
@@ -130,6 +282,16 @@ class ANI2xEMLE(_torch.nn.Module):
 
         # Call the base class constructor.
         super().__init__()
+
+        if not isinstance(dense_aev, bool):
+            raise TypeError("'dense_aev' must be of type 'bool'")
+        self._dense_aev = dense_aev
+
+        if not isinstance(use_fused_ops, bool):
+            raise TypeError("'use_fused_ops' must be of type 'bool'")
+        self._use_fused_ops = use_fused_ops
+
+        self._capturable = dense_aev or use_fused_ops
 
         if model_index is not None:
             if not isinstance(model_index, int):
@@ -163,9 +325,8 @@ class ANI2xEMLE(_torch.nn.Module):
             device=device,
             dtype=dtype,
             create_aev_calculator=False,
+            use_fused_ops=use_fused_ops,
         )
-        self._cutoff = self._emle._cutoff
-        self._switch_width = self._emle._switch_width
 
         if ani2x_model is not None:
             if not isinstance(ani2x_model, _torch.nn.Module):
@@ -205,12 +366,92 @@ class ANI2xEMLE(_torch.nn.Module):
         self._ani2x.aev_computer._aev = _torch.empty(0, device=self._device)
         self._aev_hook = self._ani2x.aev_computer.register_forward_hook(_aev_hook)
 
+        if self._capturable:
+            self._create_capturable()
+
+    def _create_capturable(self):
+        """
+        Create the AEV computer and atomic networks for the capturable in
+        vacuo path, using the terms and weights of the ANI2x model.
+        """
+        from ._emle_aev_computer import EMLEAEVComputer
+
+        aev_computer = self._ani2x.aev_computer
+        radial = aev_computer.radial
+        angular = aev_computer.angular
+        hypers = {
+            "EtaR": radial.eta,
+            "ShfR": radial.shifts.flatten(),
+            "Rcr": radial.cutoff,
+            "EtaA": angular.eta,
+            "Zeta": angular.zeta,
+            "ShfA": angular.shifts.flatten(),
+            "ShfZ": angular.sections.flatten(),
+            "Rca": angular.cutoff,
+        }
+        self._aev_computer = EMLEAEVComputer(
+            num_species=aev_computer.num_species,
+            hypers=hypers,
+            device=self._device,
+            dtype=radial.shifts.dtype,
+            dense=self._dense_aev,
+            fused=self._use_fused_ops,
+        )
+        self._networks = _StackedANINetworks(self._ani2x._neural_networks)
+        self.register_buffer(
+            "_elem_idx_map",
+            self._ani2x._species_converter.conv_tensor.to(
+                device=self._device, dtype=_torch.long
+            ),
+            persistent=False,
+        )
+
+    @property
+    def cutoff(self):
+        """
+        The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.
+        """
+        return self._emle.cutoff
+
+    @property
+    def switch_width(self):
+        """
+        The fraction of the cutoff over which the switching function is
+        applied.
+        """
+        return self._emle.switch_width
+
+    @_torch.jit.unused
+    def set_cutoff(self, cutoff, switch_width=None):
+        """
+        Set the QM/MM cutoff and, optionally, the width of the switching
+        function. This should be called before the model is scripted.
+
+        Parameters
+        ----------
+
+        cutoff: float
+            The QM/MM cutoff distance in Angstrom, or None for no cutoff.
+
+        switch_width: float
+            The fraction of 'cutoff' over which the switching function (if
+            requested) scales the MM charges smoothly to zero. If None, the
+            current value is kept.
+        """
+        self._emle.set_cutoff(cutoff, switch_width)
+
     def to(self, *args, **kwargs):
         """
         Performs Tensor dtype and/or device conversion on the model.
         """
         self._emle = self._emle.to(*args, **kwargs)
         self._ani2x = self._ani2x.to(*args, **kwargs)
+        if self._capturable:
+            self._aev_computer = self._aev_computer.to(*args, **kwargs)
+            self._networks = self._networks.to(*args, **kwargs)
+            self._elem_idx_map = self._elem_idx_map.to(
+                self._networks._layers[0].weight.device
+            )
 
         # Check for a device type in args and update the device attribute.
         for arg in args:
@@ -226,6 +467,10 @@ class ANI2xEMLE(_torch.nn.Module):
         """
         self._emle = self._emle.cpu(**kwargs)
         self._ani2x = self._ani2x.cpu(**kwargs)
+        if self._capturable:
+            self._aev_computer = self._aev_computer.cpu(**kwargs)
+            self._networks = self._networks.cpu(**kwargs)
+            self._elem_idx_map = self._elem_idx_map.cpu()
         self._device = _torch.device("cpu")
         return self
 
@@ -235,6 +480,10 @@ class ANI2xEMLE(_torch.nn.Module):
         """
         self._emle = self._emle.cuda(**kwargs)
         self._ani2x = self._ani2x.cuda(**kwargs)
+        if self._capturable:
+            self._aev_computer = self._aev_computer.cuda(**kwargs)
+            self._networks = self._networks.cuda(**kwargs)
+            self._elem_idx_map = self._elem_idx_map.cuda(**kwargs)
         self._device = _torch.device("cuda")
         return self
 
@@ -244,6 +493,8 @@ class ANI2xEMLE(_torch.nn.Module):
         """
         self._emle = self._emle.double()
         self._ani2x = self._ani2x.double()
+        if self._capturable:
+            self._create_capturable()
         return self
 
     def float(self):
@@ -261,6 +512,9 @@ class ANI2xEMLE(_torch.nn.Module):
         self._cuaev = _cuaev_available(self._ani2x.aev_computer)
         self._ani2x.aev_computer._aev = _torch.empty(0, device=self._device)
         self._aev_hook = self._ani2x.aev_computer.register_forward_hook(_aev_hook)
+
+        if self._capturable:
+            self._create_capturable()
 
         return self
 
@@ -334,16 +588,29 @@ class ANI2xEMLE(_torch.nn.Module):
             xyz_qm,
             xyz_mm,
             cell,
-            self._cutoff,
-            self._switch_width,
+            self._emle._cutoff,
+            self._emle._switch_width,
             preprocess,
             use_switching_function,
         )
+        if preprocess:
+            self._emle._check_box(atomic_numbers, xyz_qm, cell)
 
-        # Get the in vacuo energy.
-        if self._cuaev:
-            self._ani2x.aev_computer._strategy = "cuaev" if xyz_qm.is_cuda else "pyaev"
-        E_vac = self._ani2x((atomic_numbers, xyz_qm)).energies
+        # Get the in vacuo energy and the AEVs.
+        if self._capturable:
+            elem_idxs = self._elem_idx_map[atomic_numbers]
+            _check_elements(elem_idxs, atomic_numbers, True)
+            aev = self._aev_computer._compute_aev(elem_idxs, xyz_qm)
+            E_vac = self._networks(elem_idxs, aev) + self._ani2x._energy_shifter(
+                elem_idxs, False
+            )
+        else:
+            if self._cuaev:
+                self._ani2x.aev_computer._strategy = (
+                    "cuaev" if xyz_qm.is_cuda else "pyaev"
+                )
+            E_vac = self._ani2x((atomic_numbers, xyz_qm)).energies
+            aev = self._ani2x.aev_computer._aev
 
         # If there are no point charges, return the in vacuo energy and zeros
         # for the static and induced terms.
@@ -353,12 +620,18 @@ class ANI2xEMLE(_torch.nn.Module):
             )
             return _torch.stack((E_vac, zero, zero))
 
-        # Set the AEVs captured by the forward hook as an attribute of the
-        # EMLE AEVComputer instance.
-        self._emle._emle_base._emle_aev_computer._aev = self._ani2x.aev_computer._aev
+        # Pass the AEVs to the EMLE AEVComputer instance.
+        self._emle._emle_base._emle_aev_computer._aev = aev
 
         # Get the EMLE energy components.
-        E_emle = self._emle(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, qm_charge)
+        E_emle = self._emle(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            qm_charge,
+        )
 
         # Return the ANI2x and EMLE energy components.
         return _torch.stack((E_vac, E_emle[0], E_emle[1]))

@@ -366,11 +366,10 @@ class EMLEBase(_torch.nn.Module):
         Returns
         -------
 
-        result: (torch.Tensor (N_BATCH, N_QM_ATOMS,),
-                 torch.Tensor (N_BATCH, N_QM_ATOMS,),
-                 torch.Tensor (N_BATCH, N_QM_ATOMS,),
-                 torch.Tensor (N_BATCH, N_QM_ATOMS * 3, N_QM_ATOMS * 3,))
-            Valence widths, core charges, valence charges, A_thole tensor
+        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+            Valence widths, core charges and valence charges, with shape
+            (N_BATCH, N_QM_ATOMS), and the A_thole tensor, with shape
+            (N_BATCH, N_QM_ATOMS * 3, N_QM_ATOMS * 3).
         """
 
         # Mask for padded coordinates.
@@ -775,7 +774,7 @@ class EMLEBase(_torch.nn.Module):
         q_core: Tensor,
         q_val: Tensor,
         charges_mm: Tensor,
-        mesh_data: Tuple[Tensor, Tensor, Tensor],
+        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         mu: Optional[Tensor] = None,
     ) -> Tensor:
         """
@@ -819,7 +818,7 @@ class EMLEBase(_torch.nn.Module):
         A_thole: Tensor,
         charges_mm: Tensor,
         s: Tensor,
-        mesh_data: Tuple[Tensor, Tensor, Tensor],
+        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         mask: Tensor,
     ) -> Tensor:
         """
@@ -856,7 +855,7 @@ class EMLEBase(_torch.nn.Module):
     @staticmethod
     def _get_mu_ind(
         A: Tensor,
-        mesh_data: Tuple[Tensor, Tensor, Tensor],
+        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         q: Tensor,
         s: Tensor,
         mask: Tensor,
@@ -892,8 +891,10 @@ class EMLEBase(_torch.nn.Module):
             Array of induced dipoles
         """
 
-        r = 1.0 / mesh_data[0]
-        f1 = _torch.where(mask, EMLEBase._get_f1_slater(r, s.unsqueeze(2) * 2.0), 0.0)
+        # Padding atoms get unit distances and widths to keep gradients finite.
+        r = _torch.where(mask, mesh_data[3], 1.0)
+        s = _torch.where(mask, s.unsqueeze(2), 1.0)
+        f1 = _torch.where(mask, EMLEBase._get_f1_slater(r, s * 2.0), 0.0)
         # Combine the scalar weights first, so the (N_BATCH, N_QM_ATOMS,
         # N_MM_ATOMS, 3) T1 tensor is only multiplied once.
         w = f1 * q.unsqueeze(1)
@@ -978,8 +979,11 @@ class EMLEBase(_torch.nn.Module):
 
     @staticmethod
     def _get_mesh_data(
-        xyz: Tensor, xyz_mesh: Tensor, s: Tensor, mask: Tensor
-    ) -> Tuple[Tensor, Tensor, Tensor]:
+        xyz: Tensor,
+        xyz_mesh: Tensor,
+        s: Tensor,
+        mask: Tensor,
+    ) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
         """
         Internal method, calculates mesh_data object.
 
@@ -1001,22 +1005,23 @@ class EMLEBase(_torch.nn.Module):
         Returns
         -------
 
-        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
-            Tuple of mesh data objects.
+        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+            The inverse distances, the Slater T0 tensor, the T1 tensor and the
+            distances. Pairs at zero distance are excluded.
         """
         rr = xyz_mesh.unsqueeze(1) - xyz.unsqueeze(2)
-        r = (rr * rr).sum(-1).sqrt()
+        r2 = (rr * rr).sum(-1)
 
-        # Mask for padded coordinates; +1e-10 keeps the autograd graph free of
-        # inf/nan even where mask is False.
-        r_inv = _torch.where(mask, 1.0 / (r + 1e-10), 0.0)
-        T0_slater = _torch.where(mask, EMLEBase._get_T0_slater(r, s.unsqueeze(2)), 0.0)
+        # Exclude padded QM atoms, and MM atoms on top of a QM atom, using unit
+        # distances for them so that the gradients stay finite.
+        pair = mask & (r2 > 0.0)
+        r = _torch.where(pair, r2, 1.0).sqrt()
+        r_inv = _torch.where(pair, 1.0 / (r + 1e-10), 0.0)
+        s = _torch.where(mask, s.unsqueeze(2), 1.0)
+        T0_slater = _torch.where(pair, EMLEBase._get_T0_slater(r, s), 0.0)
+        T1 = rr * (-(r_inv**3)).unsqueeze(-1)
 
-        return (
-            r_inv,
-            T0_slater,
-            rr * (-(r_inv**3)).unsqueeze(-1),
-        )
+        return r_inv, T0_slater, T1, r
 
     @staticmethod
     def _get_f1_slater(r: Tensor, s: Tensor) -> Tensor:

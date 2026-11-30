@@ -360,43 +360,64 @@ class EMLEAEVComputer(_torch.nn.Module):
             The atomic environment vectors.
         """
         if not self._is_external:
-            zid_aev = self._zid_map[zid]
-            if self._cuaev:
-                self._aev_computer._strategy = "cuaev" if xyz.is_cuda else "pyaev"
-            if self._fused:
-                if xyz.is_cuda:
-                    p = self._fused_params
-                    aev = _torch.ops.emle.aev(
-                        zid_aev, xyz, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]
-                    )
-                else:
-                    aev = self._aev_computer(zid_aev, xyz)
-            elif self._dense:
-                radial = self._aev_computer.radial
-                angular = self._aev_computer.angular
-                aev = self._dense_aev(
-                    zid_aev,
-                    xyz,
-                    self._aev_computer.num_species,
-                    radial.eta,
-                    radial.shifts,
-                    radial.cutoff,
-                    angular.eta,
-                    angular.zeta,
-                    angular.shifts,
-                    angular.sections,
-                    angular.cutoff,
-                )
-            else:
-                aev = self._aev_computer(zid_aev, xyz)
+            aev = self._compute_aev(self._zid_map[zid], xyz)
         else:
             aev = self._aev
 
+        # Padding atoms have zero AEVs, so divide them by one to keep gradients finite.
+        real = zid.unsqueeze(2) > -1
         norm = _torch.linalg.norm(aev, dim=2, keepdim=True)
+        norm = _torch.where(real, norm, _torch.ones_like(norm))
 
-        aev = self._apply_mask(_torch.where(zid.unsqueeze(2) > -1, aev / norm, 0.0))
+        aev = self._apply_mask(_torch.where(real, aev / norm, 0.0))
 
         return aev
+
+    def _compute_aev(self, zid_aev: Tensor, xyz: Tensor) -> Tensor:
+        """
+        Compute the raw, unnormalised and unmasked, AEVs.
+
+        Parameters
+        ----------
+
+        zid_aev: torch.Tensor (N_BATCH, MAX_N_ATOMS)
+            The AEV species indices (-1 for padding).
+
+        xyz: torch.Tensor (N_BATCH, MAX_N_ATOMS, 3)
+            The atomic coordinates.
+
+        Returns
+        -------
+
+        aevs: torch.Tensor (N_BATCH, MAX_N_ATOMS, N_AEV_COMPONENTS)
+            The atomic environment vectors.
+        """
+        if self._cuaev:
+            self._aev_computer._strategy = "cuaev" if xyz.is_cuda else "pyaev"
+        if self._fused:
+            if xyz.is_cuda:
+                p = self._fused_params
+                return _torch.ops.emle.aev(
+                    zid_aev, xyz, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]
+                )
+            return self._aev_computer(zid_aev, xyz)
+        if self._dense:
+            radial = self._aev_computer.radial
+            angular = self._aev_computer.angular
+            return self._dense_aev(
+                zid_aev,
+                xyz,
+                self._aev_computer.num_species,
+                radial.eta,
+                radial.shifts,
+                radial.cutoff,
+                angular.eta,
+                angular.zeta,
+                angular.shifts,
+                angular.sections,
+                angular.cutoff,
+            )
+        return self._aev_computer(zid_aev, xyz)
 
     @staticmethod
     def _dense_aev(

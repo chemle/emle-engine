@@ -6,6 +6,7 @@
 __author__ = "Lester Hedges"
 __email__ = "lester.hedges@gmail.com"
 
+import warnings as _warnings
 from typing import Optional, Tuple
 
 import torch as _torch
@@ -63,6 +64,54 @@ def _get_neighbor_pairs(
     return edge_index, shifts
 
 
+def _cell_and_inverse(cell: _torch.Tensor) -> Tuple[_torch.Tensor, _torch.Tensor]:
+    """
+    Get the cell and its inverse, both zeroed for a singular cell, which
+    disables the minimum image without a host sync.
+
+    Parameters
+    ----------
+
+    cell: torch.Tensor (..., 3, 3)
+        The simulation cell vectors.
+
+    Returns
+    -------
+
+    cell: torch.Tensor (..., 3, 3)
+        The cell vectors, or zero if the cell is singular.
+
+    inv_cell: torch.Tensor (..., 3, 3)
+        The inverse of the cell, or zero if the cell is singular.
+    """
+    # Released versions of Sire pass a near-zero cell of subnormal values, so
+    # a singular cell is treated as non-periodic.
+    periodic = _is_periodic(cell).unsqueeze(-1).unsqueeze(-1)
+    inv_cell = _torch.linalg.inv_ex(cell)[0]
+    zero = _torch.zeros_like(cell)
+    return _torch.where(periodic, cell, zero), _torch.where(periodic, inv_cell, zero)
+
+
+def _is_periodic(cell: _torch.Tensor) -> _torch.Tensor:
+    """
+    Whether each cell is periodic, i.e. has a non-negligible volume.
+
+    Parameters
+    ----------
+
+    cell: torch.Tensor (..., 3, 3)
+        The simulation cell vectors.
+
+    Returns
+    -------
+
+    torch.Tensor (...)
+        Whether each cell is periodic.
+    """
+    volume = _torch.linalg.det(cell).abs()
+    return _torch.isfinite(volume) & (volume > 1e-6)
+
+
 def _minimum_image(
     delta: _torch.Tensor, cell: Optional[_torch.Tensor]
 ) -> _torch.Tensor:
@@ -76,9 +125,9 @@ def _minimum_image(
         Displacement vectors.
 
     cell: Optional[torch.Tensor] (BATCH, 3, 3)
-        The simulation cell vectors. Rows are the lattice vectors. If None,
-        the system is treated as non-periodic and 'delta' is returned
-        unchanged.
+        The simulation cell vectors. Rows are the lattice vectors. If None
+        or singular, the system is treated as non-periodic and 'delta' is
+        returned unchanged.
 
     Returns
     -------
@@ -89,9 +138,9 @@ def _minimum_image(
     """
     if cell is None:
         return delta
-    frac = _torch.matmul(delta, _torch.linalg.inv(cell))
-    frac = frac - _torch.round(frac)
-    return _torch.matmul(frac, cell)
+    cell, inv_cell = _cell_and_inverse(cell)
+    shift = _torch.round(_torch.matmul(delta, inv_cell)).detach()
+    return delta - _torch.matmul(shift, cell)
 
 
 def _make_whole(xyz_qm: _torch.Tensor, cell: Optional[_torch.Tensor]) -> _torch.Tensor:
@@ -149,8 +198,145 @@ def _switching_function(
         The switching function values, in the range [0, 1].
     """
     r_switch = (1.0 - switch_width) * cutoff
+    if not cutoff > r_switch:
+        return (r <= cutoff).to(r.dtype)
     x = _torch.clamp((r - r_switch) / (cutoff - r_switch), min=0.0, max=1.0)
     return 1.0 - x * x * x * (6.0 * x * x - 15.0 * x + 10.0)
+
+
+def _box_too_small(
+    atomic_numbers: _torch.Tensor,
+    xyz_qm: _torch.Tensor,
+    cell: Optional[_torch.Tensor],
+    cutoff: float,
+) -> bool:
+    """
+    Whether half the smallest perpendicular width of any periodic cell is
+    within the cutoff plus the radius of the QM region, in which case
+    re-imaging the MM atoms about the QM region centre can miss MM atoms that
+    are within the cutoff. A cell of zero, or near-zero, vectors is treated as
+    non-periodic, but any other singular cell is an error. The check needs a
+    host sync, so it is skipped inside a CUDA graph and for TorchScript models
+    on CUDA.
+
+    Parameters
+    ----------
+
+    atomic_numbers: torch.Tensor (BATCH, N_QM_ATOMS)
+        Atomic numbers of the QM atoms. Padding atoms are indicated using
+        a value of zero or less.
+
+    xyz_qm: torch.Tensor (BATCH, N_QM_ATOMS, 3)
+        Positions of the QM atoms in Angstrom, with the QM region whole.
+
+    cell: Optional[torch.Tensor] (3, 3) or (BATCH, 3, 3)
+        The simulation cell vectors in Angstrom.
+
+    cutoff: float
+        The QM/MM cutoff distance in Angstrom.
+
+    Returns
+    -------
+
+    bool
+        Whether the cell is too small.
+    """
+    if cell is None:
+        return False
+    if not _torch.jit.is_scripting():
+        if xyz_qm.is_cuda and _torch.cuda.is_current_stream_capturing():
+            return False
+    elif xyz_qm.is_cuda:
+        return False
+
+    cell = cell.to(dtype=xyz_qm.dtype, device=xyz_qm.device)
+    if cell.ndim == 2:
+        cell = cell.unsqueeze(0).expand(xyz_qm.shape[0], 3, 3)
+
+    periodic = _is_periodic(cell)
+    zero = cell.abs().flatten(-2).amax(dim=-1) < 1e-6
+    if bool((~periodic & ~zero).any()):
+        raise ValueError("The cell vectors must not be singular")
+
+    a, b, c = cell[:, 0], cell[:, 1], cell[:, 2]
+    areas = _torch.stack(
+        (
+            _torch.linalg.norm(_torch.linalg.cross(b, c), dim=-1),
+            _torch.linalg.norm(_torch.linalg.cross(c, a), dim=-1),
+            _torch.linalg.norm(_torch.linalg.cross(a, b), dim=-1),
+        )
+    )
+    half_width = 0.5 * _torch.linalg.det(cell).abs() / areas.max(dim=0).values
+
+    # The largest distance of a QM atom from the centre of the QM region.
+    mask = atomic_numbers > 0
+    weights = mask.unsqueeze(-1).to(xyz_qm.dtype)
+    center = (xyz_qm * weights).sum(dim=1, keepdim=True) / weights.sum(
+        dim=1, keepdim=True
+    )
+    distance = _torch.linalg.norm(xyz_qm - center, dim=-1)
+    radius = _torch.where(mask, distance, 0.0).max(dim=1).values
+
+    return bool((periodic & (half_width <= cutoff + radius)).any())
+
+
+def _warn_box_too_small():
+    """
+    Warn that the cell is too small for the cutoff and the QM region.
+    """
+    _warnings.warn(
+        "Half the smallest perpendicular width of the cell is within the "
+        "cutoff plus the radius of the QM region, so some MM atoms within the "
+        "cutoff may be missed"
+    )
+
+
+def _raise_unsupported(index: _torch.Tensor, atomic_numbers: _torch.Tensor):
+    """
+    Raise an error if any of the QM elements are unsupported.
+
+    Parameters
+    ----------
+
+    index: torch.Tensor
+        The index of each QM element in the model, -1 if unsupported.
+
+    atomic_numbers: torch.Tensor
+        Atomic numbers of the QM atoms, with padding atoms indicated by a value
+        of zero or less.
+    """
+    if bool(((atomic_numbers > 0) & (index < 0)).any()):
+        raise ValueError("The model does not support all of the QM elements")
+
+
+def _check_elements(
+    index: _torch.Tensor, atomic_numbers: _torch.Tensor, capturable: bool
+):
+    """
+    Raise an error if any of the QM elements are unsupported. For a model that
+    can be captured in a CUDA graph, the check is skipped where it would need
+    a host sync, i.e. during capture, or for TorchScript models on CUDA.
+
+    Parameters
+    ----------
+
+    index: torch.Tensor
+        The index of each QM element in the model, -1 if unsupported.
+
+    atomic_numbers: torch.Tensor
+        Atomic numbers of the QM atoms, with padding atoms indicated by a value
+        of zero or less.
+
+    capturable: bool
+        Whether the model can be captured in a CUDA graph.
+    """
+    if not capturable:
+        _raise_unsupported(index, atomic_numbers)
+    elif not _torch.jit.is_scripting():
+        if not (index.is_cuda and _torch.cuda.is_current_stream_capturing()):
+            _raise_unsupported(index, atomic_numbers)
+    elif not index.is_cuda:
+        _raise_unsupported(index, atomic_numbers)
 
 
 def _preprocess_coordinates(
@@ -338,14 +524,17 @@ def _apply_cutoff(
     charges_mm: torch.Tensor (BATCH, N_MM_ATOMS)
         The MM charges.
     """
+    if cell is not None:
+        cell = cell.to(dtype=xyz_qm.dtype, device=xyz_qm.device)
+        if cell.ndim == 2:
+            cell = cell.unsqueeze(0).expand(xyz_qm.shape[0], 3, 3)
+
     if preprocess:
         if cutoff is None:
             raise ValueError(
                 "'cutoff' must be specified when creating the model "
                 "in order to use 'preprocess'"
             )
-        if cell is not None and cell.ndim == 2:
-            cell = cell.unsqueeze(0).expand(xyz_qm.shape[0], 3, 3)
         xyz_qm, xyz_mm, charges_mm = _preprocess_coordinates(
             atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, cutoff
         )
@@ -359,5 +548,107 @@ def _apply_cutoff(
         charges_mm = _apply_switching_function(
             atomic_numbers, charges_mm, xyz_qm, xyz_mm, cutoff, switch_width
         )
+
+    return xyz_qm, xyz_mm, charges_mm
+
+
+def preprocess(
+    atomic_numbers: _torch.Tensor,
+    charges_mm: _torch.Tensor,
+    xyz_qm: _torch.Tensor,
+    xyz_mm: _torch.Tensor,
+    cell: Optional[_torch.Tensor],
+    cutoff: float,
+    switch_width: float = 0.2,
+    use_switching_function: bool = True,
+) -> Tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor]:
+    """
+    Pre-process the coordinates and charges, as done by the EMLE models
+    when called with 'preprocess=True'.
+
+    This makes the QM region whole, re-images the MM atoms to their minimum
+    image position with respect to the QM region centre (both skipped if
+    'cell' is None), zeroes the charges of MM atoms further than 'cutoff'
+    from the nearest QM atom and, optionally, scales the remaining charges
+    with a switching function. All QM atoms passed in, including any link
+    atoms, are used for the centre and the cutoff. The result can be passed
+    to any EMLE model called with 'preprocess=False' and
+    'use_switching_function=False'. This function can be captured in a CUDA
+    graph.
+
+    Parameters
+    ----------
+
+    atomic_numbers: torch.Tensor (N_QM_ATOMS,) or (BATCH, N_QM_ATOMS)
+        Atomic numbers of the QM atoms. Padding atoms are indicated using
+        a value of zero or less.
+
+    charges_mm: torch.Tensor (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+        MM point charges in atomic units.
+
+    xyz_qm: torch.Tensor (N_QM_ATOMS, 3) or (BATCH, N_QM_ATOMS, 3)
+        Positions of the QM atoms in Angstrom.
+
+    xyz_mm: torch.Tensor (N_MM_ATOMS, 3) or (BATCH, N_MM_ATOMS, 3)
+        Positions of the MM atoms in Angstrom.
+
+    cell: Optional[torch.Tensor] (3, 3) or (BATCH, 3, 3)
+        The simulation cell vectors in Angstrom, or None for non-periodic
+        systems.
+
+    cutoff: float
+        The QM/MM cutoff distance in Angstrom.
+
+    switch_width: float
+        The fraction of 'cutoff' over which the switching function is
+        applied, i.e. the switching region is [(1 - switch_width) * cutoff,
+        cutoff].
+
+    use_switching_function: bool
+        Whether to scale the MM charges using the switching function.
+
+    Returns
+    -------
+
+    xyz_qm: torch.Tensor (N_QM_ATOMS, 3) or (BATCH, N_QM_ATOMS, 3)
+        The unwrapped positions of the QM atoms.
+
+    xyz_mm: torch.Tensor (N_MM_ATOMS, 3) or (BATCH, N_MM_ATOMS, 3)
+        The re-imaged positions of the MM atoms.
+
+    charges_mm: torch.Tensor (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+        The MM charges, zeroed beyond the cutoff and optionally scaled by
+        the switching function.
+    """
+    if cutoff <= 0.0:
+        raise ValueError("'cutoff' must be greater than zero")
+    if not 0.0 < switch_width <= 1.0:
+        raise ValueError("'switch_width' must be in the range (0, 1]")
+
+    is_batched = atomic_numbers.ndim == 2
+    if not is_batched:
+        atomic_numbers = atomic_numbers.unsqueeze(0)
+        charges_mm = charges_mm.unsqueeze(0)
+        xyz_qm = xyz_qm.unsqueeze(0)
+        xyz_mm = xyz_mm.unsqueeze(0)
+
+    xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
+        atomic_numbers,
+        charges_mm,
+        xyz_qm,
+        xyz_mm,
+        cell,
+        cutoff,
+        switch_width,
+        True,
+        use_switching_function,
+    )
+    if _box_too_small(atomic_numbers, xyz_qm, cell, cutoff):
+        _warn_box_too_small()
+
+    if not is_batched:
+        xyz_qm = xyz_qm.squeeze(0)
+        xyz_mm = xyz_mm.squeeze(0)
+        charges_mm = charges_mm.squeeze(0)
 
     return xyz_qm, xyz_mm, charges_mm

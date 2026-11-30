@@ -18,7 +18,12 @@ import torchani as _torchani
 from torch import Tensor
 
 from ._emle_base import EMLEBase as _EMLEBase
-from ._utils import _apply_cutoff, _sanitize_alpha_mode
+from ._utils import (
+    _apply_cutoff,
+    _box_too_small,
+    _sanitize_alpha_mode,
+    _warn_box_too_small,
+)
 
 
 class EMLE(_torch.nn.Module):
@@ -39,6 +44,9 @@ class EMLE(_torch.nn.Module):
     # TorchScript constant, so that the fused operator branch of forward is
     # only compiled when the operators are used.
     __constants__ = ["_use_fused_ops"]
+
+    # The properties are only available before the model is scripted.
+    __jit_unused_properties__ = ["cutoff", "switch_width"]
 
     def __init__(
         self,
@@ -178,19 +186,9 @@ class EMLE(_torch.nn.Module):
             if mm_charges.ndim != 1:
                 raise ValueError("'mm_charges' must be a 1D array")
 
-        if cutoff is not None:
-            if not isinstance(cutoff, (int, float)):
-                raise TypeError("'cutoff' must be of type 'float'")
-            if cutoff <= 0.0:
-                raise ValueError("'cutoff' must be greater than zero")
-            cutoff = float(cutoff)
-        self._cutoff = cutoff
-
-        if not isinstance(switch_width, (int, float)):
+        if switch_width is None:
             raise TypeError("'switch_width' must be of type 'float'")
-        if not 0.0 < switch_width <= 1.0:
-            raise ValueError("'switch_width' must be in the range (0, 1]")
-        self._switch_width = float(switch_width)
+        self.set_cutoff(cutoff, switch_width)
 
         if model is not None:
             if not isinstance(model, str):
@@ -322,6 +320,68 @@ class EMLE(_torch.nn.Module):
             device=device,
             dtype=dtype,
         )
+
+    @property
+    def cutoff(self):
+        """
+        The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.
+        """
+        return self._cutoff
+
+    @property
+    def switch_width(self):
+        """
+        The fraction of the cutoff over which the switching function is
+        applied.
+        """
+        return self._switch_width
+
+    @_torch.jit.unused
+    def set_cutoff(self, cutoff, switch_width=None):
+        """
+        Set the QM/MM cutoff and, optionally, the width of the switching
+        function. This should be called before the model is scripted.
+
+        Parameters
+        ----------
+
+        cutoff: float
+            The QM/MM cutoff distance in Angstrom, or None for no cutoff.
+
+        switch_width: float
+            The fraction of 'cutoff' over which the switching function (if
+            requested) scales the MM charges smoothly to zero. If None, the
+            current value is kept.
+        """
+        if cutoff is not None:
+            if not isinstance(cutoff, (int, float)):
+                raise TypeError("'cutoff' must be of type 'float'")
+            if cutoff <= 0.0:
+                raise ValueError("'cutoff' must be greater than zero")
+            cutoff = float(cutoff)
+
+        if switch_width is not None:
+            if not isinstance(switch_width, (int, float)):
+                raise TypeError("'switch_width' must be of type 'float'")
+            if not 0.0 < switch_width <= 1.0:
+                raise ValueError("'switch_width' must be in the range (0, 1]")
+            self._switch_width = float(switch_width)
+
+        self._cutoff = cutoff
+        self._box_warned = False
+
+    def _check_box(
+        self, atomic_numbers: Tensor, xyz_qm: Tensor, cell: Optional[Tensor]
+    ):
+        """
+        Warn once if the cell is too small for the cutoff and the QM region,
+        which must be whole.
+        """
+        cutoff = self._cutoff
+        if cutoff is not None and not self._box_warned:
+            if _box_too_small(atomic_numbers, xyz_qm, cell, cutoff):
+                _warn_box_too_small()
+                self._box_warned = True
 
     def to(self, *args, **kwargs):
         """
@@ -474,11 +534,13 @@ class EMLE(_torch.nn.Module):
 
         batch_size = self._atomic_numbers.shape[0]
 
-        # Ensure cell is a tensor and repeat for batch size if necessary.
+        # Ensure cell is a tensor and expand it to the batch size.
         if cell is not None:
             if isinstance(cell, _torch.Tensor):
+                cell = cell.to(dtype=self._xyz_qm.dtype, device=self._xyz_qm.device)
                 if cell.ndim == 2:
-                    cell = cell.repeat(batch_size, 1, 1).to(self._device)
+                    cell = cell.unsqueeze(0)
+                cell = cell.expand(batch_size, 3, 3)
             else:
                 raise TypeError("'cell' must be of type 'torch.Tensor'")
 
@@ -494,6 +556,8 @@ class EMLE(_torch.nn.Module):
             preprocess,
             use_switching_function,
         )
+        if preprocess:
+            self._check_box(self._atomic_numbers, self._xyz_qm, cell)
 
         # Ensure qm_charge is a tensor and repeat for batch size if necessary
         if isinstance(qm_charge, int):

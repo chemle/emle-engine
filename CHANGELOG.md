@@ -5,6 +5,14 @@ Changelog
 -----------------------------------------------------------------------------
 
 * Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
+* Allow `EMLE` and `ANI2xEMLE` to be captured in a CUDA graph with pre-processing enabled, and add `dense_aev` and `use_fused_ops` options to `ANI2xEMLE`, which evaluate the ANI2x model with fixed shapes [#118](https://github.com/chemle/emle-engine/pull/118).
+* Allow `MACEEMLE` and `MACEEMLEJoint` to be captured in a CUDA graph, with a `dense_graph` option that passes all pairs of QM atoms to MACE. Add `dense_aev` and `use_fused_ops` options to `MACEEMLE`, and `use_fused_ops` to `MACEEMLEJoint` [#118](https://github.com/chemle/emle-engine/pull/118).
+* Fixed NaN gradients for zero-padded batches [#118](https://github.com/chemle/emle-engine/pull/118).
+* Fixed NaN energies and gradients when an MM atom is on top of a QM atom, e.g. zero-charge padding at the origin [#118](https://github.com/chemle/emle-engine/pull/118).
+* Add `emle.models.preprocess`, which applies the coordinate pre-processing, cutoff and switching function of the EMLE models, so that callers can use their own cutoff and call any model with `preprocess=False` [#118](https://github.com/chemle/emle-engine/pull/118).
+* Add `cutoff` and `switch_width` properties and a `set_cutoff` method to the models, so that the cutoff and switching width can be changed after a model is created [#118](https://github.com/chemle/emle-engine/pull/118).
+* Warn, once, when half the smallest perpendicular box width doesn't exceed the cutoff plus the radius of the QM region, in which case pre-processing can miss MM atoms within the cutoff. A singular cell of zero, or near-zero, vectors is treated as non-periodic, and other singular cells are an error [#118](https://github.com/chemle/emle-engine/pull/118).
+* Fixed `MACEEMLE` and `MACEEMLEJoint` failing when created with a `dtype` [#118](https://github.com/chemle/emle-engine/pull/118).
 
 [2.0.3](https://github.com/chemle/emle-engine/compare/v2.0.2...v2.0.3) - Nov 2026
 -----------------------------------------------------------------------------

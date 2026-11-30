@@ -176,6 +176,7 @@ aimnet2 = { features = ["aimnet2", "dev"] }
 full = { features = ["deepmd", "xtb", "ambertools", "mace", "sire", "dev"] }
 sire = { features = ["sire", "dev"] }
 cuda = { features = ["cuda", "dev"] }
+mace-cuda = { features = ["mace", "cuda", "dev"] }
 docs = { features = ["docs"] }
 
 # ------------------------------------------------------------------------ #
