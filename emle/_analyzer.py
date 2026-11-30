@@ -1,24 +1,5 @@
-######################################################################
-# EMLE-Engine: https://github.com/chemle/emle-engine
-#
-# Copyright: 2023-2025
-#
-# Authors: Lester Hedges   <lester.hedges@gmail.com>
-#          Kirill Zinovjev <kzinovjev@gmail.com>
-#
-# EMLE-Engine is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 2 of the License, or
-# (at your option) any later version.
-#
-# EMLE-Engine is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU General Public License
-# along with EMLE-Engine If not, see <http://www.gnu.org/licenses/>.
-######################################################################
+# SPDX-FileCopyrightText: 2023-2026 The EMLE-Engine developers
+# SPDX-License-Identifier: MIT
 
 """
 Analyser for EMLE simulation output.
@@ -34,6 +15,7 @@ import torch as _torch
 from ._units import _HARTREE_TO_KCAL_MOL, _ANGSTROM_TO_BOHR
 from ._utils import pad_to_max as _pad_to_max
 from .models import MACEEMLEJoint as _MACEEMLEJoint
+from .models._utils import _sanitize_max_static_L
 
 
 class EMLEAnalyzer:
@@ -52,6 +34,7 @@ class EMLEAnalyzer:
         max_static_L=0,
         start=None,
         end=None,
+        use_dipoles=None,
     ):
         """
         Constructor.
@@ -89,7 +72,13 @@ class EMLEAnalyzer:
 
         end: int
             Structure index to end parsing
+
+        use_dipoles: bool
+            Deprecated, use max_static_L=1 instead. When True, max_static_L is
+            raised to at least 1.
         """
+
+        max_static_L = _sanitize_max_static_L(max_static_L, use_dipoles)
 
         if start is not None and end is not None:
             mask = slice(start, end)
@@ -225,7 +214,9 @@ class EMLEAnalyzer:
             self.mu_vac = self.mu_vac + _torch.sum(self.mu, dim=1)
 
         mask = (self.atomic_numbers > 0).unsqueeze(-1)
-        mesh_data = emle_base._get_mesh_data(qm_xyz_bohr, pc_xyz_bohr, self.s, mask)
+        mesh_data = emle_base._get_mesh_data(
+            qm_xyz_bohr, pc_xyz_bohr, self.s, mask, with_T2=max_static_L >= 2
+        )
         self.e_static = (
             emle_base.get_static_energy(
                 self.q_core, self.q_val, self.pc_charges, mesh_data

@@ -1,26 +1,7 @@
 #!/usr/bin/env python
 
-#######################################################################
-# EMLE-Engine: https://github.com/chemle/emle-engine
-#
-# Copyright: 2023-2025
-#
-# Authors: Lester Hedges   <lester.hedges@gmail.com>
-#          Kirill Zinovjev <kzinovjev@gmail.com>
-#
-# EMLE-Engine is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 2 of the License, or
-# (at your option) any later version.
-#
-# EMLE-Engine is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU General Public License
-# along with EMLE-Engine. If not, see <http://www.gnu.org/licenses/>.
-#####################################################################
+# SPDX-FileCopyrightText: 2023-2026 The EMLE-Engine developers
+# SPDX-License-Identifier: MIT
 
 import argparse
 import os
@@ -30,21 +11,6 @@ import numpy as np
 import yaml
 
 from emle._compiler import EMLECompiler
-
-
-def _parse_int_list(raw, name):
-    if raw is None:
-        return None
-    if isinstance(raw, str):
-        raw = raw.split(",")
-    if isinstance(raw, (list, tuple)):
-        if len(raw) == 1 and isinstance(raw[0], str) and os.path.isfile(raw[0]):
-            return np.loadtxt(raw[0], dtype=int).tolist()
-        try:
-            return [int(x) for x in raw]
-        except Exception as exc:
-            raise TypeError(f"Unable to parse '{name}' as a list of ints") from exc
-    raise TypeError(f"'{name}' must be a comma-separated string, list, or file path")
 
 
 def _parse_float_list(raw, name):
@@ -105,15 +71,6 @@ def _build_parser():
         )
     )
     p.add_argument(
-        "--atomic-numbers", type=str, nargs="*", required=False,
-        help=(
-            "Optional. Atomic numbers of the ML region. Supplying this bakes "
-            "a fixed ML composition into the compiled model and enables "
-            "NNPOps optimisation. OMIT for a generic model that works for "
-            "any ML region at runtime (recommended)."
-        ),
-    )
-    p.add_argument(
         "--mm-charges", type=str, nargs="*", required=False,
         help=(
             "Per-atom MM charges for the ML region in units of electron "
@@ -145,6 +102,10 @@ def _build_parser():
             "energy: 0 = charges only, 1 = +dipoles, 2 = +quadrupoles. "
             "Orders above 0 are only valid with --backend=emle-mace."
         )
+    )
+    p.add_argument(
+        "--use-dipoles", action="store_const", const=True, default=None,
+        help="Deprecated, use --max-static-L 1.",
     )
     p.add_argument(
         "--deepmd-model", type=str, required=False,
@@ -193,7 +154,6 @@ def main(argv=None):
     if args.get("max_static_L") and args["backend"] != "emle-mace":
         parser.error("--max-static-L > 0 is only valid with --backend=emle-mace")
 
-    args["atomic_numbers"] = _parse_int_list(args.get("atomic_numbers"), "atomic_numbers")
     args["mm_charges"] = _parse_float_list(args.get("mm_charges"), "mm_charges")
 
     EMLECompiler(**args).compile(output_path)

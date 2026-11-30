@@ -12,6 +12,7 @@ of modules.
 
    index_models
    index_calculator
+   index_compiler
    index_train
    index_backends
    index_analyzer

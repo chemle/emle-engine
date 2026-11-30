@@ -1,26 +1,14 @@
 """Regression tests for the static atomic-quadrupole operator in EMLEBase.
 
-Loads ``_emle_base`` directly by path so the test does not pull the full
-``emle.models`` import chain (which currently needs a newer torchani than is
-installed). Validates that ``get_static_energy`` with a quadrupole reproduces
+Validates that ``get_static_energy`` with a quadrupole reproduces
 the analytic Cartesian multipole potential, and that the full charge-quadrupole
 kernel is invariant to the trace of the quadrupole (raw MBIS == detraced),
 which is the property that the reduced kernel got wrong.
 """
-import os
-import importlib.util
-
 import numpy as np
 import torch
 
-torch.set_default_dtype(torch.float64)
-
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_BASE = os.path.normpath(os.path.join(_HERE, "..", "emle", "models", "_emle_base.py"))
-_spec = importlib.util.spec_from_file_location("_emle_base_under_test", _BASE)
-_mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
-EMLEBase = _mod.EMLEBase
+from emle.models._emle_base import EMLEBase
 
 
 def _random_system(seed=0):
@@ -68,7 +56,7 @@ def _call(xyz_qm, xyz_mm, s, q_core, q_val, mu, Q, charges_mm):
     mask = torch.ones(1, A, M, dtype=torch.bool)
     mesh = EMLEBase._get_mesh_data(
         torch.tensor(xyz_qm)[None], torch.tensor(xyz_mm)[None],
-        torch.tensor(s)[None], mask,
+        torch.tensor(s)[None], mask, with_T2=True,
     )
     return EMLEBase.get_static_energy(
         torch.tensor(q_core)[None], torch.tensor(q_val)[None],

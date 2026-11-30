@@ -1,24 +1,5 @@
-#######################################################################
-# EMLE-Engine: https://github.com/chemle/emle-engine
-#
-# Copyright: 2023-2025
-#
-# Authors: Lester Hedges   <lester.hedges@gmail.com>
-#          Kirill Zinovjev <kzinovjev@gmail.com>
-#
-# EMLE-Engine is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 2 of the License, or
-# (at your option) any later version.
-#
-# EMLE-Engine is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU General Public License
-# along with EMLE-Engine. If not, see <http://www.gnu.org/licenses/>.
-#####################################################################
+# SPDX-FileCopyrightText: 2023-2026 The EMLE-Engine developers
+# SPDX-License-Identifier: MIT
 
 """DeePMDEMLE model implementation."""
 
@@ -27,7 +8,6 @@ __all__ = ["DeePMDEMLE"]
 import os as _os
 
 import ase as _ase
-import numpy as _np
 import torch as _torch
 
 from typing import List, Optional, Tuple, Union
@@ -35,6 +15,7 @@ from typing import List, Optional, Tuple, Union
 from torch import Tensor
 
 from ._emle import EMLE as _EMLE
+from ._utils import _apply_cutoff
 
 
 class DeePMDEMLE(_torch.nn.Module):
@@ -54,6 +35,9 @@ class DeePMDEMLE(_torch.nn.Module):
     # the required _is_emle attribute.
     _is_emle = True
 
+    # The properties are only available before the model is scripted.
+    __jit_unused_properties__ = ["cutoff", "switch_width"]
+
     def __init__(
         self,
         emle_model=None,
@@ -62,7 +46,8 @@ class DeePMDEMLE(_torch.nn.Module):
         mm_charges=None,
         qm_charge=0,
         deepmd_model=None,
-        atomic_numbers=None,
+        cutoff=None,
+        switch_width=0.2,
         device=None,
         dtype=None,
     ):
@@ -100,10 +85,17 @@ class DeePMDEMLE(_torch.nn.Module):
             force/energy deviation monitoring (exposed as ``_E_vac_qbc`` /
             ``_grads_qbc``).
 
-        atomic_numbers: List[int], Tuple[int], numpy.ndarray, torch.Tensor
-            Atomic numbers of the QM region. Used to enable optimised AEV
-            computation in the EMLE submodule. Only set this for a fixed QM
-            region.
+        cutoff: float
+            The QM/MM cutoff distance in Angstrom. This is only used when
+            'preprocess' or 'use_switching_function' is requested when
+            calling the forward method, in which case it is required. MM
+            atoms further than this distance from the nearest QM atom will
+            not contribute to the embedding.
+
+        switch_width: float
+            The fraction of 'cutoff' over which the switching function (if
+            requested) scales the MM charges smoothly to zero, i.e. the
+            switching region is [(1 - switch_width) * cutoff, cutoff].
 
         device: torch.device
             The device on which to run the model.
@@ -128,29 +120,6 @@ class DeePMDEMLE(_torch.nn.Module):
         else:
             self._dtype = _torch.get_default_dtype()
 
-        # Validate atomic_numbers and store as a buffer (mirrors MACEEMLE).
-        if atomic_numbers is not None:
-            if isinstance(atomic_numbers, _np.ndarray):
-                atomic_numbers = atomic_numbers.tolist()
-            if isinstance(atomic_numbers, (list, tuple)):
-                if not all(isinstance(i, int) for i in atomic_numbers):
-                    raise ValueError("'atomic_numbers' must be a list of integers")
-                atomic_numbers = _torch.tensor(
-                    atomic_numbers, dtype=_torch.int64, device=device
-                )
-            if not isinstance(atomic_numbers, _torch.Tensor):
-                raise TypeError("'atomic_numbers' must be of type 'torch.Tensor'")
-            if atomic_numbers.dtype != _torch.int64:
-                raise ValueError("'atomic_numbers' must be of dtype 'torch.int64'")
-            self.register_buffer("_atomic_numbers", atomic_numbers.to(device))
-        else:
-            self.register_buffer(
-                "_atomic_numbers",
-                _torch.tensor(
-                    [], dtype=_torch.int64, device=device, requires_grad=False
-                ),
-            )
-
         # Create the EMLE submodule. We always create our own AEV calculator
         # since DeePMD descriptors are not interchangeable with EMLE's
         # ANI-style symmetry functions.
@@ -158,9 +127,10 @@ class DeePMDEMLE(_torch.nn.Module):
             model=emle_model,
             method=emle_method,
             alpha_mode=alpha_mode,
-            atomic_numbers=(atomic_numbers if atomic_numbers is not None else None),
             mm_charges=mm_charges,
             qm_charge=qm_charge,
+            cutoff=cutoff,
+            switch_width=switch_width,
             device=device,
             dtype=dtype,
             create_aev_calculator=True,
@@ -294,6 +264,40 @@ class DeePMDEMLE(_torch.nn.Module):
             z_to_type[z] = type_idx
         return z_to_type
 
+    @property
+    def cutoff(self):
+        """
+        The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.
+        """
+        return self._emle.cutoff
+
+    @property
+    def switch_width(self):
+        """
+        The fraction of the cutoff over which the switching function is
+        applied.
+        """
+        return self._emle.switch_width
+
+    @_torch.jit.unused
+    def set_cutoff(self, cutoff, switch_width=None):
+        """
+        Set the QM/MM cutoff and, optionally, the width of the switching
+        function. This should be called before the model is scripted.
+
+        Parameters
+        ----------
+
+        cutoff: float
+            The QM/MM cutoff distance in Angstrom, or None for no cutoff.
+
+        switch_width: float
+            The fraction of 'cutoff' over which the switching function (if
+            requested) scales the MM charges smoothly to zero. If None, the
+            current value is kept.
+        """
+        self._emle.set_cutoff(cutoff, switch_width)
+
     def to(self, *args, **kwargs):
         """
         Performs Tensor dtype and/or device conversion on the model.
@@ -349,6 +353,8 @@ class DeePMDEMLE(_torch.nn.Module):
         xyz_mm: Tensor,
         cell: Optional[Tensor] = None,
         qm_charge: int = 0,
+        preprocess: bool = False,
+        use_switching_function: bool = False,
     ) -> Tensor:
         """
         Compute the DeePMD in-vacuo energy together with the static and
@@ -375,6 +381,21 @@ class DeePMDEMLE(_torch.nn.Module):
         qm_charge: int
             The charge on the QM region.
 
+        preprocess: bool
+            Whether to pre-process the input coordinates. This makes whole
+            the QM region, re-images the MM atoms to their minimum image
+            position with respect to the QM region centre, and applies a hard
+            distance cutoff, zeroing the charges of MM atoms further than
+            'cutoff' (set in the constructor) from the nearest QM atom. The
+            processed coordinates are used by both the in vacuo and EMLE
+            models. Requires 'cutoff' to have been set when the model was
+            created.
+
+        use_switching_function: bool
+            Whether to scale the MM charges using a smooth switching
+            function. Requires 'cutoff' to have been set when the model was
+            created.
+
         Returns
         -------
 
@@ -392,6 +413,21 @@ class DeePMDEMLE(_torch.nn.Module):
             charges_mm = charges_mm.unsqueeze(0)
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
+
+        # Pre-process the coordinates and apply the switching function.
+        xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            self._emle._cutoff,
+            self._emle._switch_width,
+            preprocess,
+            use_switching_function,
+        )
+        if preprocess:
+            self._emle._check_box(atomic_numbers, xyz_qm, cell)
 
         num_batches = atomic_numbers.shape[0]
 
@@ -455,6 +491,13 @@ class DeePMDEMLE(_torch.nn.Module):
             zeros = _torch.zeros(num_batches, dtype=self._dtype, device=device)
             return _torch.stack((E_vac, zeros, zeros))
 
-        E_emle = self._emle(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, qm_charge)
+        E_emle = self._emle(
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            qm_charge,
+        )
 
         return _torch.stack((E_vac, E_emle[0], E_emle[1]))

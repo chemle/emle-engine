@@ -1,24 +1,5 @@
-######################################################################
-# EMLE-Engine: https://github.com/chemle/emle-engine
-#
-# Copyright: 2023-2025
-#
-# Authors: Lester Hedges   <lester.hedges@gmail.com>
-#          Kirill Zinovjev <kzinovjev@gmail.com>
-#
-# EMLE-Engine is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 2 of the License, or
-# (at your option) any later version.
-#
-# EMLE-Engine is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU General Public License
-# along with EMLE-Engine If not, see <http://www.gnu.org/licenses/>.
-######################################################################
+# SPDX-FileCopyrightText: 2023-2026 The EMLE-Engine developers
+# SPDX-License-Identifier: MIT
 
 """
 JIT-compilation of EMLE composite models (backend + embedding) into a
@@ -31,7 +12,7 @@ from typing import List, Optional, Tuple, Union
 import torch as _torch
 from torch import Tensor as _Tensor
 
-from .models._utils import _sanitize_alpha_mode
+from .models._utils import _sanitize_alpha_mode, _sanitize_max_static_L
 
 
 class _CustomMLMMWrapper(_torch.nn.Module):
@@ -41,6 +22,10 @@ class _CustomMLMMWrapper(_torch.nn.Module):
     The composite returns ``(E_vac, E_static, E_induced)`` in Hartree; this
     wrapper sums them into a scalar total energy and unpacks the
     ``species_coords`` tuple used by torchani-amber.
+
+    ``atomic``, ``ensemble_values`` and ``molecule_idxs`` mirror the TorchANI
+    ``forward`` signature required by the contract. Only their defaults
+    (``False``, ``False``, ``None``) are supported; any other value raises.
     """
 
     def __init__(self, composite: _torch.nn.Module):
@@ -56,7 +41,16 @@ class _CustomMLMMWrapper(_torch.nn.Module):
         cell: Optional[_Tensor],
         pbc: Optional[_Tensor],
         charge: int,
+        atomic: bool = False,
+        ensemble_values: bool = False,
+        molecule_idxs: Optional[_Tensor] = None,
     ) -> _Tensor:
+        if atomic:
+            raise ValueError("compute_mlmm does not support 'atomic=True'")
+        if ensemble_values:
+            raise ValueError("compute_mlmm does not support 'ensemble_values=True'")
+        if molecule_idxs is not None:
+            raise ValueError("compute_mlmm does not support 'molecule_idxs'")
         atomic_numbers, xyz_qm = species_coords
         # torch.jit.load(map_location=...) moves tensors but does not rewrite
         # stored torch.device attributes.  Sync EMLE's _device from the actual
@@ -77,9 +71,20 @@ class _CustomMLMMWrapper(_torch.nn.Module):
         cell: Optional[_Tensor],
         pbc: Optional[_Tensor],
         charge: int,
+        atomic: bool = False,
+        ensemble_values: bool = False,
+        molecule_idxs: Optional[_Tensor] = None,
     ) -> _Tensor:
         return self.compute_mlmm(
-            species_coords, mm_coords, mm_charges, cell, pbc, charge
+            species_coords,
+            mm_coords,
+            mm_charges,
+            cell,
+            pbc,
+            charge,
+            atomic,
+            ensemble_values,
+            molecule_idxs,
         )
 
 
@@ -90,7 +95,7 @@ class EMLECompiler:
 
     Three in-vacuo backends are scriptable: ``torchani``, ``mace``, and
     ``deepmd`` (DeePMD-kit v3 PyTorch backend, ``.pth`` TorchScript models
-    only). Runtime-only backends (ACE, SQM, ORCA, XTB, Sander, Rascal,
+    only). Runtime-only backends (ACE, SQM, ORCA, XTB, Sander,
     external, and DeePMD TensorFlow ``.pb`` models) cannot be compiled to a
     self-contained ``.pt`` and are rejected.
     """
@@ -104,13 +109,13 @@ class EMLECompiler:
         model: Optional[str] = None,
         method: str = "electrostatic",
         alpha_mode: Optional[str] = None,
-        atomic_numbers: Optional[Union[List[int], Tuple[int, ...]]] = None,
         mm_charges: Optional[Union[List[float], Tuple[float, ...]]] = None,
         qm_charge: int = 0,
         ani2x_model_index: Optional[int] = None,
         mace_model: Optional[str] = None,
         deepmd_model: Optional[str] = None,
         max_static_L: int = 0,
+        use_dipoles: Optional[bool] = None,
         device: Optional[str] = None,
     ):
         """
@@ -130,14 +135,8 @@ class EMLECompiler:
 
         alpha_mode : str, optional
             Polarizability mode: ``"fixed"`` or ``"flexible"``. Defaults
-            to ``"fixed"`` when omitted. Must be ``"fixed"`` (or omitted)
-            for the ``"emle-mace"`` backend, which hard-codes that mode.
-
-        atomic_numbers : list of int, optional
-            If given, enables NNPOps optimisation for a fixed ML region and
-            bakes those species into the compiled model. Leave as ``None``
-            to produce a **generic** model usable for any ML region at
-            runtime (species are supplied per-call by torchani-amber).
+            to ``"fixed"`` when omitted. For the ``"emle-mace"`` backend,
+            ``"flexible"`` requires a MACE model with the ``k_alpha`` head.
 
         mm_charges : list of float, optional
             Per-atom MM charges for the ML region (only used when
@@ -172,6 +171,10 @@ class EMLECompiler:
             charges only, 1 = +dipoles, 2 = +quadrupoles. Must be 0 for any
             other backend.
 
+        use_dipoles : bool, optional
+            Deprecated, use ``max_static_L=1`` instead. When ``True``,
+            ``max_static_L`` is raised to at least 1.
+
         device : str, optional
             ``"cpu"`` or ``"cuda"``. Defaults to CPU.
         """
@@ -181,6 +184,7 @@ class EMLECompiler:
                 f"Supported backends for compilation: {self._supported_backends}"
             )
 
+        max_static_L = _sanitize_max_static_L(max_static_L, use_dipoles)
         if max_static_L > 0 and backend != "emle-mace":
             raise ValueError("'max_static_L' > 0 is only valid for backend='emle-mace'.")
 
@@ -192,7 +196,6 @@ class EMLECompiler:
             model=model,
             method=method,
             alpha_mode=alpha_mode,
-            atomic_numbers=atomic_numbers,
             mm_charges=mm_charges,
             qm_charge=qm_charge,
             ani2x_model_index=ani2x_model_index,
@@ -208,7 +211,6 @@ class EMLECompiler:
         model,
         method,
         alpha_mode,
-        atomic_numbers,
         mm_charges,
         qm_charge,
         ani2x_model_index,
@@ -226,7 +228,6 @@ class EMLECompiler:
                 mm_charges=mm_charges,
                 qm_charge=qm_charge,
                 model_index=ani2x_model_index,
-                atomic_numbers=atomic_numbers,
                 device=self._device,
             )
 
@@ -240,7 +241,6 @@ class EMLECompiler:
                 mm_charges=mm_charges,
                 qm_charge=qm_charge,
                 mace_model=mace_model,
-                atomic_numbers=atomic_numbers,
                 device=self._device,
             )
 
@@ -254,7 +254,6 @@ class EMLECompiler:
                 mm_charges=mm_charges,
                 qm_charge=qm_charge,
                 mace_model=mace_model,
-                atomic_numbers=atomic_numbers,
                 max_static_L=max_static_L,
                 device=self._device,
             )
@@ -268,7 +267,6 @@ class EMLECompiler:
             mm_charges=mm_charges,
             qm_charge=qm_charge,
             deepmd_model=deepmd_model,
-            atomic_numbers=atomic_numbers,
             device=self._device,
         )
 
