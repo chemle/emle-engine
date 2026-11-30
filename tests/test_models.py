@@ -1306,6 +1306,42 @@ def test_switching_vanishing_width(precision):
             assert torch.equal(a, b)
 
 
+@pytest.mark.parametrize("use_fused_ops", [False, True])
+def test_mm_atom_on_qm_atom(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that a zero-charge MM atom on top of a QM atom, e.g. padding at the
+    origin, gives finite energies and gradients and changes nothing.
+    """
+    if use_fused_ops:
+        _require_fused_ops(torch.device(device).type)
+    model = EMLE(use_fused_ops=use_fused_ops, dtype=torch.float64, device=device)
+
+    # Move the first QM atom to the origin.
+    origin = xyz_qm.detach()[0].to(torch.float64)
+    xyz_qm = xyz_qm.detach().to(torch.float64) - origin
+    xyz_mm = xyz_mm.detach().to(torch.float64) - origin
+    charges_mm = charges_mm.to(torch.float64)
+    n_mm = xyz_mm.shape[0]
+
+    def run(y, q):
+        x = xyz_qm.clone().requires_grad_()
+        y = y.clone().requires_grad_()
+        q = q.clone().requires_grad_()
+        energy = model(atomic_numbers, q, x, y)
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y, q))
+
+    pad = torch.zeros(1, 3, dtype=torch.float64, device=device)
+    result = run(torch.cat((xyz_mm, pad)), torch.cat((charges_mm, pad[:, 0])))
+    expected = run(xyz_mm, charges_mm)
+
+    for a in result:
+        assert torch.isfinite(a).all()
+    assert torch.allclose(result[0], expected[0], rtol=1e-10, atol=1e-12)
+    assert torch.allclose(result[1], expected[1], rtol=1e-10, atol=1e-12)
+    assert torch.allclose(result[2][:n_mm], expected[2], rtol=1e-10, atol=1e-12)
+    assert torch.allclose(result[3][:n_mm], expected[3], rtol=1e-10, atol=1e-12)
+
+
 def test_switching_inner_region(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
     Check that the switching function doesn't change the energy when every

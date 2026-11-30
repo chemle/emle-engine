@@ -1023,20 +1023,23 @@ class EMLEBase(_torch.nn.Module):
 
         result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
             The inverse distances, the Slater T0 tensor and the T1 tensor,
-            scaled by the switching function, and the distances.
+            scaled by the switching function, and the distances. Pairs at zero
+            distance are excluded.
         """
         rr = xyz_mesh.unsqueeze(1) - xyz.unsqueeze(2)
         if cell is not None:
             batch_size, n_qm, n_mm = rr.shape[0], rr.shape[1], rr.shape[2]
             rr = _minimum_image(rr.reshape(batch_size, n_qm * n_mm, 3), cell)
             rr = rr.reshape(batch_size, n_qm, n_mm, 3)
-        r = (rr * rr).sum(-1).sqrt()
+        r2 = (rr * rr).sum(-1)
 
-        # Mask for padded coordinates; +1e-10 keeps the autograd graph free of
-        # inf/nan even where mask is False.
-        r_inv = _torch.where(mask, 1.0 / (r + 1e-10), 0.0)
+        # Exclude padded QM atoms, and MM atoms on top of a QM atom, using unit
+        # distances for them so that the gradients stay finite.
+        pair = mask & (r2 > 0.0)
+        r = _torch.where(pair, r2, 1.0).sqrt()
+        r_inv = _torch.where(pair, 1.0 / (r + 1e-10), 0.0)
         s = _torch.where(mask, s.unsqueeze(2), 1.0)
-        T0_slater = _torch.where(mask, EMLEBase._get_T0_slater(r, s), 0.0)
+        T0_slater = _torch.where(pair, EMLEBase._get_T0_slater(r, s), 0.0)
         T1 = rr * (-(r_inv**3)).unsqueeze(-1)
 
         if cutoff is not None:

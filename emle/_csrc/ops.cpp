@@ -19,8 +19,8 @@
 // f1(r, S) = 1 - (1 + x + x^2 / 2) exp(-x), x = r / S, and S_nm the quintic
 // switching function of r_nm
 // (the same expressions as EMLEBase._get_mesh_data, get_static_energy and
-// _get_mu_ind). The (N, M) pair terms are never stored, and no gradient is
-// returned for the cell.
+// _get_mu_ind). Pairs at zero distance are excluded. The (N, M) pair terms are
+// never stored, and no gradient is returned for the cell.
 //
 // emle::aev(species, xyz, ...) -> (B, N, 1008) TorchANI-style AEVs (CUDA).
 #include <torch/extension.h>
@@ -108,7 +108,7 @@ void electrostatics_forward_cpu_impl(const Tensor& xq, const Tensor& xm, const T
           const double r = std::sqrt(d0 * d0 + d1 * d1 + d2 * d2);
           double sw, dsw;
           switch_fn(r, cutoff, width, sw, dsw);
-          if (sw == 0.0) continue;
+          if (sw == 0.0 || r == 0.0) continue;
           const double qm = Q[b][m] * sw;
           const double R = 1.0 / (r + EPS);
           const double T0 = (1.0 - (1.0 + r / (sn * 2.0)) * std::exp(-r / sn)) / r;

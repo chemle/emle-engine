@@ -82,7 +82,7 @@ __global__ void fwd_kernel(const T* __restrict__ xq, const T* __restrict__ xm, c
       const T r = sqrt(d0 * d0 + d1 * d1 + d2 * d2);
       T sw, dsw;
       switch_fn<T>(r, cutoff, width, sw, dsw);
-      if (sw == T(0)) continue;
+      if (sw == T(0) || r == T(0)) continue;
       const T qm = q[bm] * sw;
       const T R = T(1) / (r + T(EPS));
       const T T0 = (T(1) - (T(1) + r / (sn * T(2))) * dexp<T>(-r / sn)) / r;
