@@ -64,6 +64,10 @@ Then run commands inside an environment with ``pixi run -e <name> <command>``,
 or activate one with ``pixi shell -e <name>``. (Omit ``-e <name>`` to use the
 ``default`` environment.)
 
+Pixi solves all of the environments together, so on a machine without an
+NVIDIA GPU, set ``CONDA_OVERRIDE_CUDA=12`` to allow the CUDA environments to
+be solved, e.g. ``CONDA_OVERRIDE_CUDA=12 pixi install``.
+
 AIMNet2 is not included in ``full``. It can be added to an existing environment
 with pip, e.g. ``pixi run -e full python -m pip install aimnet``.
 
