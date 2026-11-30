@@ -63,6 +63,54 @@ def _get_neighbor_pairs(
     return edge_index, shifts
 
 
+def _cell_and_inverse(cell: _torch.Tensor) -> Tuple[_torch.Tensor, _torch.Tensor]:
+    """
+    Get the cell and its inverse, both zeroed for a singular cell, which
+    disables the minimum image without a host sync.
+
+    Parameters
+    ----------
+
+    cell: torch.Tensor (..., 3, 3)
+        The simulation cell vectors.
+
+    Returns
+    -------
+
+    cell: torch.Tensor (..., 3, 3)
+        The cell vectors, or zero if the cell is singular.
+
+    inv_cell: torch.Tensor (..., 3, 3)
+        The inverse of the cell, or zero if the cell is singular.
+    """
+    # Released versions of Sire pass a near-zero cell of subnormal values, so
+    # a singular cell is treated as non-periodic.
+    periodic = _is_periodic(cell).unsqueeze(-1).unsqueeze(-1)
+    inv_cell = _torch.linalg.inv_ex(cell)[0]
+    zero = _torch.zeros_like(cell)
+    return _torch.where(periodic, cell, zero), _torch.where(periodic, inv_cell, zero)
+
+
+def _is_periodic(cell: _torch.Tensor) -> _torch.Tensor:
+    """
+    Whether each cell is periodic, i.e. has a non-negligible volume.
+
+    Parameters
+    ----------
+
+    cell: torch.Tensor (..., 3, 3)
+        The simulation cell vectors.
+
+    Returns
+    -------
+
+    torch.Tensor (...)
+        Whether each cell is periodic.
+    """
+    volume = _torch.linalg.det(cell).abs()
+    return _torch.isfinite(volume) & (volume > 1e-6)
+
+
 def _minimum_image(
     delta: _torch.Tensor, cell: Optional[_torch.Tensor]
 ) -> _torch.Tensor:
@@ -76,9 +124,9 @@ def _minimum_image(
         Displacement vectors.
 
     cell: Optional[torch.Tensor] (BATCH, 3, 3)
-        The simulation cell vectors. Rows are the lattice vectors. If None,
-        the system is treated as non-periodic and 'delta' is returned
-        unchanged.
+        The simulation cell vectors. Rows are the lattice vectors. If None
+        or singular, the system is treated as non-periodic and 'delta' is
+        returned unchanged.
 
     Returns
     -------
@@ -89,10 +137,9 @@ def _minimum_image(
     """
     if cell is None:
         return delta
-    # inv_ex avoids a host sync, so the model can be captured in a CUDA graph.
-    frac = _torch.matmul(delta, _torch.linalg.inv_ex(cell)[0])
-    frac = frac - _torch.round(frac)
-    return _torch.matmul(frac, cell)
+    cell, inv_cell = _cell_and_inverse(cell)
+    shift = _torch.round(_torch.matmul(delta, inv_cell)).detach()
+    return delta - _torch.matmul(shift, cell)
 
 
 def _make_whole(xyz_qm: _torch.Tensor, cell: Optional[_torch.Tensor]) -> _torch.Tensor:
@@ -201,9 +248,9 @@ def _qm_mm_distances(
 
 def _check_cell(cell: _torch.Tensor, cutoff: float):
     """
-    Check that the cell isn't singular and that half its smallest
-    perpendicular width exceeds the cutoff, so that the minimum image
-    convention is valid.
+    Check that half the smallest perpendicular width of each periodic cell
+    exceeds the cutoff, so that the minimum image convention is valid.
+    Singular cells are treated as non-periodic, so aren't checked.
 
     Parameters
     ----------
@@ -223,9 +270,7 @@ def _check_cell(cell: _torch.Tensor, cutoff: float):
         )
     )
     half_width = 0.5 * _torch.linalg.det(cell).abs() / areas.max(dim=0).values
-    if not bool((_torch.isfinite(half_width) & (half_width > 0.0)).all()):
-        raise ValueError("The cell vectors must not be singular")
-    if bool((half_width <= cutoff).any()):
+    if bool((_is_periodic(cell) & (half_width <= cutoff)).any()):
         raise ValueError(
             "Half the smallest perpendicular width of the cell must exceed "
             "the cutoff"

@@ -18,7 +18,7 @@ import torchani as _torchani
 from torch import Tensor
 
 from ._emle_base import EMLEBase as _EMLEBase
-from ._utils import _apply_cutoff, _sanitize_alpha_mode
+from ._utils import _apply_cutoff, _cell_and_inverse, _sanitize_alpha_mode
 
 
 class EMLE(_torch.nn.Module):
@@ -578,8 +578,7 @@ class EMLE(_torch.nn.Module):
                     )
                     inv_cell_fused = cell_fused
                 else:
-                    cell_fused = cell_bohr
-                    inv_cell_fused = _torch.linalg.inv_ex(cell_bohr)[0]
+                    cell_fused, inv_cell_fused = _cell_and_inverse(cell_bohr)
                 E_static, fields, F0 = _torch.ops.emle.electrostatics(
                     xyz_qm_bohr,
                     xyz_mm_bohr,

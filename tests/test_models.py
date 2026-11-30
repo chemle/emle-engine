@@ -1250,7 +1250,7 @@ def test_switching_inner_region(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
 def test_minimum_image_small_box(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
     Check that an error is raised when half the smallest perpendicular box
-    width doesn't exceed the cutoff, or the cell is singular.
+    width doesn't exceed the cutoff.
     """
     if script and torch.device(device).type == "cuda":
         pytest.skip("The cell isn't checked by scripted models on CUDA")
@@ -1270,15 +1270,45 @@ def test_minimum_image_small_box(script, atomic_numbers, charges_mm, xyz_qm, xyz
     with pytest.raises(errors, match="must exceed the cutoff"):
         model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, preprocess=True)
 
-    with pytest.raises(errors, match="must not be singular"):
-        model(
+
+@pytest.mark.parametrize("script", [False, True])
+@pytest.mark.parametrize("subnormal", [False, True])
+def test_singular_cell(script, subnormal, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that a singular cell, either zero or of subnormal values, is
+    treated as non-periodic.
+    """
+    model = EMLE(cutoff=6.0, dtype=dtype, device=device)
+    if script:
+        model = torch.jit.script(model)
+
+    cell = torch.zeros(3, 3, dtype=dtype, device=device)
+    if subnormal:
+        tiny = torch.finfo(dtype).tiny
+        cell = tiny * torch.tensor(
+            [[0.5, -0.25, 0.125], [0.0625, 0.5, -0.03125], [0.25, 0.0, 0.5]],
+            dtype=dtype,
+            device=device,
+        )
+        assert (cell.abs() < tiny).all()
+
+    def run(c):
+        x = xyz_qm.detach().clone().requires_grad_()
+        y = xyz_mm.detach().clone().requires_grad_()
+        energy = model(
             atomic_numbers,
             charges_mm,
-            xyz_qm,
-            xyz_mm,
-            torch.zeros_like(cell),
+            x,
+            y,
+            c,
             preprocess=True,
+            use_switching_function=True,
         )
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y))
+
+    for a, b in zip(run(cell), run(None)):
+        assert torch.isfinite(a).all()
+        assert torch.allclose(a, b, rtol=1e-4, atol=1e-6)
 
 
 def test_cell_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
@@ -1306,18 +1336,11 @@ def test_cell_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
 
 
 @pytest.mark.skipif(not has_sire, reason="sire is not installed")
-@pytest.mark.parametrize(
-    "use_switching_function",
-    [
-        False,
-        pytest.param(
-            True,
-            marks=pytest.mark.xfail(
-                reason="Sire switches each MM charge, rather than each QM/MM pair"
-            ),
-        ),
-    ],
+@pytest.mark.xfail(
+    reason="Sire applies the cutoff and switching function to each MM atom, "
+    "using direct distances, rather than to each QM/MM pair"
 )
+@pytest.mark.parametrize("use_switching_function", [False, True])
 def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
     """
     Check that the pre-processing performed by EMLE.forward when
@@ -1902,6 +1925,12 @@ def test_emle_fused_ops(device, alpha_mode, method):
     # A single cell with a batch dimension is used for every configuration.
     for a, b in zip(run(model, cell.unsqueeze(0)), expected_pbc):
         assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
+
+    # Singular cells, zero or subnormal, are treated as non-periodic.
+    tiny = torch.finfo(torch.float64).tiny
+    for singular in (torch.zeros_like(cell), 0.5 * tiny * torch.eye(3).to(cell)):
+        for a, b in zip(run(model, singular), result):
+            assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
 
     # Padding the MM region with zero charges at the origin, as Sire does,
     # changes nothing.
