@@ -1923,6 +1923,24 @@ def test_emle_fused_ops_float32(alpha_mode, method):
         assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
 
 
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+@pytest.mark.skipif(not has_emle_mace_model, reason="Test emle-mace model not found")
+def test_emle_mace_flexible_alpha_requires_head():
+    """
+    Check that flexible alpha is rejected for a MACE model without the k_alpha
+    head, rather than silently using fixed polarizabilities.
+    """
+    try:
+        MACEEMLEJoint(mace_model=MACE_EMLE_MODEL)
+    except RuntimeError as e:
+        pytest.skip(f"MACEEMLEJoint model unavailable: {e}")
+
+    with pytest.raises(ValueError, match="k_alpha head"):
+        MACEEMLEJoint(mace_model=MACE_EMLE_MODEL, alpha_mode="flexible")
+
+
 def test_max_static_L_use_dipoles_alias():
     """
     Check that the deprecated use_dipoles flag maps onto max_static_L.

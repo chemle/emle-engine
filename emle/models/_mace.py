@@ -1090,6 +1090,15 @@ class MACEEMLEJoint(_torch.nn.Module):
 
         self.max_static_L = _sanitize_max_static_L(max_static_L, use_dipoles)
         self._flexible_alpha = _sanitize_alpha_mode(alpha_mode) == "flexible"
+        # Models without the k_alpha head return k_alpha = 1, which would
+        # silently give fixed polarizabilities.
+        if self._flexible_alpha and not getattr(
+            self._mace, "use_flexible_alpha", False
+        ):
+            raise ValueError(
+                "alpha_mode='flexible' requires a MACE model trained with the "
+                "k_alpha head (emle-mace-train --use_flexible_alpha)."
+            )
 
     @staticmethod
     def _load_mace_model(mace_model: str, device: _torch.device):
