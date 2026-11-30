@@ -65,7 +65,6 @@ class EMLECalculator:
         method="electrostatic",
         alpha_mode="fixed",
         max_static_L=0,
-        use_dipoles=None,
         qm_charge=0,
         mult=1,
         backend="torchani",
@@ -104,6 +103,7 @@ class EMLECalculator:
         log_level="ERROR",
         log_file=None,
         save_settings=False,
+        use_dipoles=None,
     ):
         """
         Constructor

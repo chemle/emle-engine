@@ -1940,3 +1940,14 @@ def test_max_static_L_use_dipoles_alias():
     for bad in (3, -1, None, "1"):
         with pytest.raises(ValueError):
             _sanitize_max_static_L(bad)
+
+    # max_static_L sits in the old use_dipoles slot, followed by the same
+    # arguments as before, so positional calls keep working.
+    import inspect
+    from emle.calculator import EMLECalculator
+
+    params = list(inspect.signature(EMLECalculator.__init__).parameters)
+    assert params[4:6] == ["max_static_L", "qm_charge"]
+    params = list(inspect.signature(MACEEMLEJoint.__init__).parameters)
+    i = params.index("max_static_L")
+    assert params[i - 1 : i + 2] == ["mace_model", "max_static_L", "cutoff"]

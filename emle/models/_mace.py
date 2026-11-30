@@ -826,14 +826,14 @@ class MACEEMLEJoint(_torch.nn.Module):
         qm_charge=0,
         mace_model=None,
         max_static_L=0,
-        alpha_mode="fixed",
-        use_dipoles=None,
         cutoff=None,
         switch_width=0.2,
         dense_graph=False,
         use_fused_ops=False,
         device=None,
         dtype=None,
+        alpha_mode="fixed",
+        use_dipoles=None,
     ):
         """
         Constructor.

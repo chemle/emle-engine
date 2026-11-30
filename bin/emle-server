@@ -49,10 +49,7 @@ except:
 model = os.getenv("EMLE_MODEL")
 method = os.getenv("EMLE_METHOD")
 alpha_mode = os.getenv("EMLE_ALPHA_MODE")
-try:
-    max_static_L = int(os.getenv("EMLE_MAX_STATIC_L"))
-except:
-    max_static_L = 0
+max_static_L = int(os.getenv("EMLE_MAX_STATIC_L", "0"))
 try:
     use_dipoles = strtobool(os.getenv("EMLE_USE_DIPOLES"))
 except:

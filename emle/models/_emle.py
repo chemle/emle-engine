@@ -642,7 +642,7 @@ class EMLE(_torch.nn.Module):
             )
 
         if self._use_fused_ops:
-            if mu is None:
+            if mu is None and theta is None:
                 # Static energy, induced fields and the field of the MM charges
                 # from one fused pass over the QM/MM pairs; the induced energy
                 # is -0.5 mu . F0, with mu = A_thole^-1 fields.
