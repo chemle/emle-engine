@@ -472,6 +472,7 @@ class EMLE(_torch.nn.Module):
             preprocess,
             use_switching_function,
             preprocess or use_switching_function,
+            True,
         )
 
     def _forward(
@@ -486,13 +487,15 @@ class EMLE(_torch.nn.Module):
         preprocess: bool,
         use_switching_function: bool,
         pair_cutoff: bool,
+        check_cell: bool,
     ) -> Tensor:
         """
         Computes the static and induced EMLE energy components. See forward
         for the parameters. If 'pair_cutoff' is True, each QM/MM interaction
         beyond the cutoff is zeroed, or switched off smoothly if
         'use_switching_function' is True. This allows models that have
-        already pre-processed the coordinates to apply the cutoff.
+        already pre-processed the coordinates, and checked the cell if
+        'check_cell' is False, to apply the cutoff.
         """
         # Store the inputs as internal attributes.
         self._atomic_numbers = atomic_numbers
@@ -519,7 +522,7 @@ class EMLE(_torch.nn.Module):
             else:
                 raise TypeError("'cell' must be of type 'torch.Tensor'")
 
-        # Pre-process the coordinates and apply the switching function.
+        # Pre-process the coordinates and check the cell.
         self._xyz_qm, self._xyz_mm, self._charges_mm = _apply_cutoff(
             self._atomic_numbers,
             self._charges_mm,
@@ -528,7 +531,7 @@ class EMLE(_torch.nn.Module):
             cell,
             self._cutoff,
             preprocess,
-            use_switching_function,
+            use_switching_function and check_cell,
         )
 
         # Ensure qm_charge is a tensor and repeat for batch size if necessary

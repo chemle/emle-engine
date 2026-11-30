@@ -546,7 +546,7 @@ class ANI2xEMLE(_torch.nn.Module):
             xyz_mm = xyz_mm.unsqueeze(0)
             charges_mm = charges_mm.unsqueeze(0)
 
-        # Pre-process the coordinates and apply the switching function.
+        # Pre-process the coordinates and check the cell.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
             charges_mm,
@@ -597,6 +597,7 @@ class ANI2xEMLE(_torch.nn.Module):
             False,
             use_switching_function,
             preprocess or use_switching_function,
+            False,
         )
 
         # Return the ANI2x and EMLE energy components.

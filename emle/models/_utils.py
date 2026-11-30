@@ -197,6 +197,8 @@ def _switching_function(
         The switching function values, in the range [0, 1].
     """
     r_switch = (1.0 - switch_width) * cutoff
+    if not cutoff > r_switch:
+        return (r <= cutoff).to(r.dtype)
     x = _torch.clamp((r - r_switch) / (cutoff - r_switch), min=0.0, max=1.0)
     return 1.0 - x * x * x * (6.0 * x * x - 15.0 * x + 10.0)
 
@@ -249,8 +251,9 @@ def _qm_mm_distances(
 def _check_cell(cell: _torch.Tensor, cutoff: float):
     """
     Check that half the smallest perpendicular width of each periodic cell
-    exceeds the cutoff, so that the minimum image convention is valid.
-    Singular cells are treated as non-periodic, so aren't checked.
+    exceeds the cutoff, so that the minimum image convention is valid. A
+    cell of zero, or near-zero, vectors is treated as non-periodic, but any
+    other singular cell is an error.
 
     Parameters
     ----------
@@ -270,7 +273,11 @@ def _check_cell(cell: _torch.Tensor, cutoff: float):
         )
     )
     half_width = 0.5 * _torch.linalg.det(cell).abs() / areas.max(dim=0).values
-    if bool((_is_periodic(cell) & (half_width <= cutoff)).any()):
+    periodic = _is_periodic(cell)
+    zero = cell.abs().flatten(-2).amax(dim=-1) < 1e-6
+    if bool((~periodic & ~zero).any()):
+        raise ValueError("The cell vectors must not be singular")
+    if bool((periodic & (half_width <= cutoff)).any()):
         raise ValueError(
             "Half the smallest perpendicular width of the cell must exceed "
             "the cutoff"

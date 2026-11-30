@@ -35,7 +35,9 @@ __device__ __forceinline__ void switch_fn(T r, T cutoff, T width, T& sw, T& dsw)
   dsw = T(0);
   if (cutoff <= T(0)) return;
   if (width <= T(0)) { sw = r <= cutoff ? T(1) : T(0); return; }
-  const T r_on = (T(1) - width) * cutoff, x = (r - r_on) / (cutoff - r_on);
+  const T r_on = (T(1) - width) * cutoff;
+  if (!(cutoff > r_on)) { sw = r <= cutoff ? T(1) : T(0); return; }
+  const T x = (r - r_on) / (cutoff - r_on);
   if (x <= T(0)) return;
   if (x >= T(1)) { sw = T(0); return; }
   sw = T(1) - x * x * x * (x * (T(6) * x - T(15)) + T(10));

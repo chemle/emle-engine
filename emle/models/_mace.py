@@ -598,7 +598,7 @@ class MACEEMLE(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
-        # Pre-process the coordinates and apply the switching function.
+        # Pre-process the coordinates and check the cell.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
             charges_mm,
@@ -757,6 +757,7 @@ class MACEEMLE(_torch.nn.Module):
                     False,
                     use_switching_function,
                     preprocess or use_switching_function,
+                    False,
                 )
                 results_E_emle_static[i] = E_emle[0][0]
                 results_E_emle_induced[i] = E_emle[1][0]
@@ -1221,7 +1222,7 @@ class MACEEMLEJoint(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
-        # Pre-process the coordinates and apply the switching function.
+        # Pre-process the coordinates and check the cell.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
             charges_mm,
@@ -1426,6 +1427,7 @@ class MACEEMLEJoint(_torch.nn.Module):
                     False,
                     use_switching_function,
                     preprocess or use_switching_function,
+                    False,
                 )
                 results_E_emle_static[i] = E_emle[0][0]
                 results_E_emle_induced[i] = E_emle[1][0]

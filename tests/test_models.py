@@ -1268,6 +1268,44 @@ def test_pair_cutoff(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
         assert torch.allclose(energy, energy_ref, rtol=1e-10, atol=0.0)
 
 
+@pytest.mark.parametrize("precision", [torch.float32, torch.float64])
+def test_switching_vanishing_width(precision):
+    """
+    Check that a switching width too small to resolve gives the hard cutoff,
+    rather than NaN, for a pair at the cutoff.
+    """
+    from emle.models._utils import _switching_function
+
+    r = torch.tensor([2.9, 3.0, 3.1], dtype=precision, device=device)
+    switch = _switching_function(r, 3.0, 1e-17)
+    expected = torch.tensor([1.0, 1.0, 0.0], dtype=precision, device=device)
+    assert torch.equal(switch, expected)
+
+    devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+    for d in devices:
+        _require_fused_ops(d)
+        zeros = torch.zeros(1, 3, 3, dtype=precision, device=d)
+        ones = torch.ones(1, 1, dtype=precision, device=d)
+        xyz_mm = torch.tensor([[[3.0, 0.0, 0.0]]], dtype=precision, device=d)
+        args = (
+            torch.zeros(1, 1, 3, dtype=precision, device=d),
+            xyz_mm,
+            ones,
+            ones,
+            ones,
+            ones,
+            torch.ones(1, 1, dtype=torch.bool, device=d),
+            zeros,
+            zeros,
+            3.0,
+        )
+        result = torch.ops.emle.electrostatics(*args, 1e-17)
+        expected = torch.ops.emle.electrostatics(*args, 0.0)
+        for a, b in zip(result, expected):
+            assert torch.isfinite(a).all()
+            assert torch.equal(a, b)
+
+
 def test_switching_inner_region(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
     Check that the switching function doesn't change the energy when every
@@ -1289,7 +1327,7 @@ def test_switching_inner_region(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
 def test_minimum_image_small_box(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
     Check that an error is raised when half the smallest perpendicular box
-    width doesn't exceed the cutoff.
+    width doesn't exceed the cutoff, or the cell is singular but not zero.
     """
     if script and torch.device(device).type == "cuda":
         pytest.skip("The cell isn't checked by scripted models on CUDA")
@@ -1308,6 +1346,10 @@ def test_minimum_image_small_box(script, atomic_numbers, charges_mm, xyz_qm, xyz
     errors = (ValueError, torch.jit.Error)
     with pytest.raises(errors, match="must exceed the cutoff"):
         model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, preprocess=True)
+
+    slab = torch.diag(torch.tensor([30.0, 30.0, 0.0], dtype=dtype, device=device))
+    with pytest.raises(errors, match="must not be singular"):
+        model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, slab, preprocess=True)
 
 
 @pytest.mark.parametrize("script", [False, True])

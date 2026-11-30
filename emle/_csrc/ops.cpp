@@ -64,7 +64,9 @@ inline void switch_fn(double r, double cutoff, double width, double& sw, double&
   dsw = 0.0;
   if (cutoff <= 0.0) return;
   if (width <= 0.0) { sw = r <= cutoff ? 1.0 : 0.0; return; }
-  const double r_on = (1.0 - width) * cutoff, x = (r - r_on) / (cutoff - r_on);
+  const double r_on = (1.0 - width) * cutoff;
+  if (!(cutoff > r_on)) { sw = r <= cutoff ? 1.0 : 0.0; return; }
+  const double x = (r - r_on) / (cutoff - r_on);
   if (x <= 0.0) return;
   if (x >= 1.0) { sw = 0.0; return; }
   sw = 1.0 - x * x * x * (x * (6.0 * x - 15.0) + 10.0);

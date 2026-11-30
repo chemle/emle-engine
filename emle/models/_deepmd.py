@@ -379,7 +379,7 @@ class DeePMDEMLE(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
-        # Pre-process the coordinates and apply the switching function.
+        # Pre-process the coordinates and check the cell.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
             charges_mm,
@@ -464,6 +464,7 @@ class DeePMDEMLE(_torch.nn.Module):
             False,
             use_switching_function,
             preprocess or use_switching_function,
+            False,
         )
 
         return _torch.stack((E_vac, E_emle[0], E_emle[1]))
