@@ -45,14 +45,13 @@ when creating the model, and pass ``preprocess=True`` when calling it:
         use_switching_function=True,
     )
 
-The pre-processing makes the QM region whole and re-images the MM atoms
-about the centre of the QM region. The same coordinates are used by the in
-vacuo and embedding models. The cutoff is then applied to each QM/MM pair,
-using the distance between them. With ``use_switching_function=True``, each
-interaction is scaled smoothly to zero over the last ``switch_width``
-fraction of the cutoff, which keeps the energy continuous when an MM atom
-moves across the cutoff of any QM atom. Without it, interactions beyond the
-cutoff are zeroed, which is the same as a ``switch_width`` of zero.
+The pre-processing makes the QM region whole, re-images the MM atoms about
+the centre of the QM region, and zeroes the charges of MM atoms further than
+``cutoff`` from the nearest QM atom. The same coordinates are used by the in
+vacuo and embedding models. With ``use_switching_function=True``, the
+remaining MM charges are also scaled smoothly to zero over the last
+``switch_width`` fraction of the cutoff, using the distance to the nearest
+QM atom.
 
 The cutoff and switching width can be read with the ``cutoff`` and
 ``switch_width`` properties, and changed after the model is created, but
@@ -64,16 +63,18 @@ before it is scripted, with ``set_cutoff``:
         model.set_cutoff(10.0, switch_width=0.1)
 
 ``cell`` holds the cell vectors as rows, in Angstrom, with shape (3, 3) or
-(BATCH, 3, 3). If it is ``None`` the system is treated as non-periodic. For
-periodic systems the QM/MM interactions use the minimum image of each QM/MM
-pair, so half the smallest perpendicular width of the cell must exceed the
-cutoff. An error is raised if it doesn't, although this check is skipped
-for TorchScript models on GPUs, and inside a CUDA graph.
+(BATCH, 3, 3). If it is ``None``, or zero, the system is treated as
+non-periodic. Since the MM atoms are re-imaged about the centre of the QM
+region, half the smallest perpendicular width of the cell should exceed the
+cutoff plus the radius of the QM region, i.e. the largest distance of a QM
+atom from its centre. Otherwise some MM atoms within the cutoff may be
+missed, and a warning is given, once. The check is skipped for TorchScript
+models on GPUs, and inside a CUDA graph.
 
 To use your own cutoff, e.g. one set by the simulation engine, apply the same
-pre-processing with :func:`emle.models.preprocess` and call the model with
-``preprocess=False``. This also zeroes the charges of MM atoms that are
-beyond the cutoff of every QM atom:
+pre-processing and switching function with :func:`emle.models.preprocess` and
+call the model with ``preprocess=False``. The model then doesn't need to be
+created with a cutoff:
 
 .. code-block:: python
 
@@ -84,12 +85,8 @@ beyond the cutoff of every QM atom:
     xyz_qm, xyz_mm, charges_mm = preprocess(
         atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, cutoff=12.0
     )
-    energy = model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell=cell)
+    energy = model(atomic_numbers, charges_mm, xyz_qm, xyz_mm)
 
-Pass ``cell`` to the model as well, so that it uses the minimum image. To
-apply the cutoff to each pair, create the model with the same ``cutoff`` and
-call it with ``use_switching_function=True``, using ``switch_width=0`` for a
-hard cutoff.
 
 CUDA graphs
 -----------

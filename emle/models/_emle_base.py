@@ -17,7 +17,7 @@ from typing import Tuple, Optional
 
 import torchani as _torchani
 
-from ._utils import _minimum_image, _sanitize_alpha_mode, _switching_function
+from ._utils import _sanitize_alpha_mode
 
 
 class EMLEBase(_torch.nn.Module):
@@ -983,9 +983,6 @@ class EMLEBase(_torch.nn.Module):
         xyz_mesh: Tensor,
         s: Tensor,
         mask: Tensor,
-        cell: Optional[Tensor] = None,
-        cutoff: Optional[float] = None,
-        switch_width: float = 0.2,
     ) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
         """
         Internal method, calculates mesh_data object.
@@ -1005,32 +1002,14 @@ class EMLEBase(_torch.nn.Module):
         mask: torch.Tensor (N_BATCH, MAX_QM_ATOMS)
             Mask for padded coordinates.
 
-        cell: Optional[torch.Tensor] (N_BATCH, 3, 3)
-            The simulation cell vectors, in the same units as the positions.
-            If not None, the minimum image displacements are used.
-
-        cutoff: Optional[float]
-            The QM/MM cutoff distance, in the same units as the positions. If
-            not None, each QM/MM interaction is scaled by a switching function
-            of the distance between the pair.
-
-        switch_width: float
-            The fraction of 'cutoff' over which the switching function is
-            applied. If zero, interactions beyond the cutoff are zeroed.
-
         Returns
         -------
 
         result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
-            The inverse distances, the Slater T0 tensor and the T1 tensor,
-            scaled by the switching function, and the distances. Pairs at zero
-            distance are excluded.
+            The inverse distances, the Slater T0 tensor, the T1 tensor and the
+            distances. Pairs at zero distance are excluded.
         """
         rr = xyz_mesh.unsqueeze(1) - xyz.unsqueeze(2)
-        if cell is not None:
-            batch_size, n_qm, n_mm = rr.shape[0], rr.shape[1], rr.shape[2]
-            rr = _minimum_image(rr.reshape(batch_size, n_qm * n_mm, 3), cell)
-            rr = rr.reshape(batch_size, n_qm, n_mm, 3)
         r2 = (rr * rr).sum(-1)
 
         # Exclude padded QM atoms, and MM atoms on top of a QM atom, using unit
@@ -1041,15 +1020,6 @@ class EMLEBase(_torch.nn.Module):
         s = _torch.where(mask, s.unsqueeze(2), 1.0)
         T0_slater = _torch.where(pair, EMLEBase._get_T0_slater(r, s), 0.0)
         T1 = rr * (-(r_inv**3)).unsqueeze(-1)
-
-        if cutoff is not None:
-            if switch_width > 0.0:
-                switch = _switching_function(r, cutoff, switch_width)
-            else:
-                switch = (r <= cutoff).to(r.dtype)
-            r_inv = r_inv * switch
-            T0_slater = T0_slater * switch
-            T1 = T1 * switch.unsqueeze(-1)
 
         return r_inv, T0_slater, T1, r
 

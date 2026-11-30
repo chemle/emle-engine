@@ -18,7 +18,12 @@ import torchani as _torchani
 from torch import Tensor
 
 from ._emle_base import EMLEBase as _EMLEBase
-from ._utils import _apply_cutoff, _cell_and_inverse, _sanitize_alpha_mode
+from ._utils import (
+    _apply_cutoff,
+    _box_too_small,
+    _sanitize_alpha_mode,
+    _warn_box_too_small,
+)
 
 
 class EMLE(_torch.nn.Module):
@@ -108,9 +113,8 @@ class EMLE(_torch.nn.Module):
 
         switch_width: float
             The fraction of 'cutoff' over which the switching function (if
-            requested) scales each QM/MM interaction smoothly to zero, i.e.
-            the switching region is [(1 - switch_width) * cutoff, cutoff].
-            If zero, interactions beyond the cutoff are zeroed.
+            requested) scales the MM charges smoothly to zero, i.e. the
+            switching region is [(1 - switch_width) * cutoff, cutoff].
 
         device: torch.device
             The device on which to run the model.
@@ -144,9 +148,8 @@ class EMLE(_torch.nn.Module):
             several times faster, use much less memory and can be captured in
             a CUDA graph. They are compiled on first use, which requires a C++
             compiler and, for CUDA, a CUDA toolkit (CUDA_HOME). Only first
-            derivatives are supported, and no gradient is returned with
-            respect to the cell, e.g. for a virial. A scripted model that uses
-            them can only be loaded in a Python process that has loaded them.
+            derivatives are supported. A scripted model that uses them can
+            only be loaded in a Python process that has loaded them.
         """
 
         # Call the base class constructor.
@@ -347,8 +350,7 @@ class EMLE(_torch.nn.Module):
 
         switch_width: float
             The fraction of 'cutoff' over which the switching function (if
-            requested) scales each QM/MM interaction smoothly to zero. If
-            zero, interactions beyond the cutoff are zeroed. If None, the
+            requested) scales the MM charges smoothly to zero. If None, the
             current value is kept.
         """
         if cutoff is not None:
@@ -361,11 +363,25 @@ class EMLE(_torch.nn.Module):
         if switch_width is not None:
             if not isinstance(switch_width, (int, float)):
                 raise TypeError("'switch_width' must be of type 'float'")
-            if not 0.0 <= switch_width <= 1.0:
-                raise ValueError("'switch_width' must be in the range [0, 1]")
+            if not 0.0 < switch_width <= 1.0:
+                raise ValueError("'switch_width' must be in the range (0, 1]")
             self._switch_width = float(switch_width)
 
         self._cutoff = cutoff
+        self._box_warned = False
+
+    def _check_box(
+        self, atomic_numbers: Tensor, xyz_qm: Tensor, cell: Optional[Tensor]
+    ):
+        """
+        Warn once if the cell is too small for the cutoff and the QM region,
+        which must be whole.
+        """
+        cutoff = self._cutoff
+        if cutoff is not None and not self._box_warned:
+            if _box_too_small(atomic_numbers, xyz_qm, cell, cutoff):
+                _warn_box_too_small()
+                self._box_warned = True
 
     def to(self, *args, **kwargs):
         """
@@ -485,59 +501,23 @@ class EMLE(_torch.nn.Module):
             Whether to pre-process the input coordinates.
             This makes whole the QM region, re-images the MM atoms
             to their minimum image position with respect to the QM region
-            centre, and zeroes the interaction of each QM/MM pair further
-            apart than 'cutoff' (set in the constructor). Requires 'cutoff'
-            to have been set when the model was created. If 'cell' is None
-            the system is treated as non-periodic: the QM region is assumed
-            to already be whole, no re-imaging is performed, and only the
-            cutoff is applied.
+            centre, and applies a hard distance cutoff, zeroing the charges
+            of MM atoms further than 'cutoff' (set in the constructor) from
+            the nearest QM atom. Requires 'cutoff' to have been set when the
+            model was created. If 'cell' is None the system is treated as
+            non-periodic: the QM region is assumed to already be whole, no
+            re-imaging is performed, and only the cutoff is applied.
 
         use_switching_function: bool
-            Whether to scale each QM/MM interaction by a smooth switching
-            function of the distance between the pair. Requires 'cutoff' to
-            have been set when the model was created.
+            Whether to scale the MM charges using a smooth switching
+            function.
+            Requires 'cutoff' to have been set when the model was created.
 
         Returns
         -------
 
         result: torch.Tensor (2,) or (2, BATCH)
             The static and induced EMLE energy components in Hartree.
-        """
-        return self._forward(
-            atomic_numbers,
-            charges_mm,
-            xyz_qm,
-            xyz_mm,
-            cell,
-            qm_charge,
-            external_params,
-            preprocess,
-            use_switching_function,
-            preprocess or use_switching_function,
-            True,
-        )
-
-    def _forward(
-        self,
-        atomic_numbers: Tensor,
-        charges_mm: Tensor,
-        xyz_qm: Tensor,
-        xyz_mm: Tensor,
-        cell: Optional[Tensor],
-        qm_charge: Union[int, Tensor],
-        external_params: Optional[Dict[str, Tensor]],
-        preprocess: bool,
-        use_switching_function: bool,
-        pair_cutoff: bool,
-        check_cell: bool,
-    ) -> Tensor:
-        """
-        Computes the static and induced EMLE energy components. See forward
-        for the parameters. If 'pair_cutoff' is True, each QM/MM interaction
-        beyond the cutoff is zeroed, or switched off smoothly if
-        'use_switching_function' is True. This allows models that have
-        already pre-processed the coordinates, and checked the cell if
-        'check_cell' is False, to apply the cutoff.
         """
         # Store the inputs as internal attributes.
         self._atomic_numbers = atomic_numbers
@@ -564,7 +544,7 @@ class EMLE(_torch.nn.Module):
             else:
                 raise TypeError("'cell' must be of type 'torch.Tensor'")
 
-        # Pre-process the coordinates and check the cell.
+        # Pre-process the coordinates and apply the switching function.
         self._xyz_qm, self._xyz_mm, self._charges_mm = _apply_cutoff(
             self._atomic_numbers,
             self._charges_mm,
@@ -572,9 +552,12 @@ class EMLE(_torch.nn.Module):
             self._xyz_mm,
             cell,
             self._cutoff,
+            self._switch_width,
             preprocess,
-            use_switching_function and check_cell,
+            use_switching_function,
         )
+        if preprocess:
+            self._check_box(self._atomic_numbers, self._xyz_qm, cell)
 
         # Ensure qm_charge is a tensor and repeat for batch size if necessary
         if isinstance(qm_charge, int):
@@ -626,7 +609,6 @@ class EMLE(_torch.nn.Module):
         # Convert coordinates to Bohr.
         xyz_qm_bohr = self._xyz_qm * ANGSTROM_TO_BOHR
         xyz_mm_bohr = self._xyz_mm * ANGSTROM_TO_BOHR
-        cell_bohr = None if cell is None else cell * ANGSTROM_TO_BOHR
 
         # Compute the static energy.
         if self._method == "mm":
@@ -643,26 +625,11 @@ class EMLE(_torch.nn.Module):
                 q_core, dtype=self._charges_mm.dtype, device=self._device
             )
 
-        cutoff_bohr: Optional[float] = None
-        if pair_cutoff and self._cutoff is not None:
-            cutoff_bohr = self._cutoff * ANGSTROM_TO_BOHR
-        switch_width = self._switch_width if use_switching_function else 0.0
-
         if self._use_fused_ops:
             if mu is None:
                 # Static energy, induced fields and the field of the MM charges
                 # from one fused pass over the QM/MM pairs; the induced energy
                 # is -0.5 mu . F0, with mu = A_thole^-1 fields.
-                # A zero cell and inverse disable the minimum image.
-                if cell_bohr is None:
-                    cell_fused = _torch.zeros(
-                        (batch_size, 3, 3),
-                        dtype=xyz_qm_bohr.dtype,
-                        device=xyz_qm_bohr.device,
-                    )
-                    inv_cell_fused = cell_fused
-                else:
-                    cell_fused, inv_cell_fused = _cell_and_inverse(cell_bohr)
                 E_static, fields, F0 = _torch.ops.emle.electrostatics(
                     xyz_qm_bohr,
                     xyz_mm_bohr,
@@ -671,10 +638,6 @@ class EMLE(_torch.nn.Module):
                     q_core,
                     q_val,
                     self._atomic_numbers > 0,
-                    cell_fused,
-                    inv_cell_fused,
-                    -1.0 if cutoff_bohr is None else cutoff_bohr,
-                    switch_width,
                 )
                 if self._method == "electrostatic":
                     mu_ind = self._emle_base._solve(
@@ -687,15 +650,7 @@ class EMLE(_torch.nn.Module):
                     E_ind = _torch.zeros_like(E_static)
                 return _torch.stack((E_static, E_ind), dim=0)
 
-        mesh_data = self._emle_base._get_mesh_data(
-            xyz_qm_bohr,
-            xyz_mm_bohr,
-            s,
-            mask,
-            cell_bohr,
-            cutoff_bohr,
-            switch_width,
-        )
+        mesh_data = self._emle_base._get_mesh_data(xyz_qm_bohr, xyz_mm_bohr, s, mask)
         E_static = self._emle_base.get_static_energy(
             q_core, q_val, self._charges_mm, mesh_data, mu
         )
