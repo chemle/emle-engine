@@ -35,6 +35,9 @@ class DeePMDEMLE(_torch.nn.Module):
     # the required _is_emle attribute.
     _is_emle = True
 
+    # The properties are only available before the model is scripted.
+    __jit_unused_properties__ = ["cutoff", "switch_width"]
+
     def __init__(
         self,
         emle_model=None,
@@ -133,8 +136,6 @@ class DeePMDEMLE(_torch.nn.Module):
             dtype=dtype,
             create_aev_calculator=True,
         )
-        self._cutoff = self._emle._cutoff
-        self._switch_width = self._emle._switch_width
 
         # Normalise deepmd_model to a list of paths. A single str path keeps
         # backward compatibility with the compile-path (single-model only);
@@ -264,6 +265,41 @@ class DeePMDEMLE(_torch.nn.Module):
             z_to_type[z] = type_idx
         return z_to_type
 
+    @property
+    def cutoff(self):
+        """
+        The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.
+        """
+        return self._emle.cutoff
+
+    @property
+    def switch_width(self):
+        """
+        The fraction of the cutoff over which the switching function is
+        applied.
+        """
+        return self._emle.switch_width
+
+    @_torch.jit.unused
+    def set_cutoff(self, cutoff, switch_width=None):
+        """
+        Set the QM/MM cutoff and, optionally, the width of the switching
+        function. This should be called before the model is scripted.
+
+        Parameters
+        ----------
+
+        cutoff: float
+            The QM/MM cutoff distance in Angstrom, or None for no cutoff.
+
+        switch_width: float
+            The fraction of 'cutoff' over which the switching function (if
+            requested) scales each QM/MM interaction smoothly to zero. If
+            zero, interactions beyond the cutoff are zeroed. If None, the
+            current value is kept.
+        """
+        self._emle.set_cutoff(cutoff, switch_width)
+
     def to(self, *args, **kwargs):
         """
         Performs Tensor dtype and/or device conversion on the model.
@@ -386,7 +422,7 @@ class DeePMDEMLE(_torch.nn.Module):
             xyz_qm,
             xyz_mm,
             cell,
-            self._cutoff,
+            self._emle._cutoff,
             preprocess,
             use_switching_function,
         )

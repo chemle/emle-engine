@@ -54,6 +54,15 @@ fraction of the cutoff, which keeps the energy continuous when an MM atom
 moves across the cutoff of any QM atom. Without it, interactions beyond the
 cutoff are zeroed, which is the same as a ``switch_width`` of zero.
 
+The cutoff and switching width can be read with the ``cutoff`` and
+``switch_width`` properties, and changed after the model is created, but
+before it is scripted, with ``set_cutoff``:
+
+.. code-block:: python
+
+    if model.cutoff != 10.0:
+        model.set_cutoff(10.0, switch_width=0.1)
+
 ``cell`` holds the cell vectors as rows, in Angstrom, with shape (3, 3) or
 (BATCH, 3, 3). If it is ``None`` the system is treated as non-periodic. For
 periodic systems the QM/MM interactions use the minimum image of each QM/MM

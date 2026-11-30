@@ -1,3 +1,4 @@
+import io
 import os
 
 import numpy
@@ -1340,6 +1341,99 @@ def test_mm_atom_on_qm_atom(use_fused_ops, atomic_numbers, charges_mm, xyz_qm, x
     assert torch.allclose(result[1], expected[1], rtol=1e-10, atol=1e-12)
     assert torch.allclose(result[2][:n_mm], expected[2], rtol=1e-10, atol=1e-12)
     assert torch.allclose(result[3][:n_mm], expected[3], rtol=1e-10, atol=1e-12)
+
+
+def _create_cutoff_model(name, **kwargs):
+    """
+    Create a model for the set_cutoff tests, skipping if it is unavailable.
+    """
+    if name == "EMLE":
+        return EMLE(**kwargs)
+    if name == "ANI2xEMLE":
+        return ANI2xEMLE(**kwargs)
+    if not (has_mace and has_e3nn):
+        pytest.skip("mace-torch not installed")
+    return _create_mace_model(False, **kwargs)
+
+
+@pytest.mark.parametrize("name", ["EMLE", "ANI2xEMLE", "MACEEMLE"])
+@pytest.mark.parametrize("script", [False, True])
+def test_set_cutoff(name, script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that a model gives the same energies and forces after set_cutoff as
+    a model created with the same cutoff and switching width.
+    """
+    kwargs = dict(dtype=torch.float64, device=device)
+    model = _create_cutoff_model(name, cutoff=12.0, switch_width=0.2, **kwargs)
+    model.set_cutoff(6.0, 0.1)
+    reference = _create_cutoff_model(name, cutoff=6.0, switch_width=0.1, **kwargs)
+
+    assert (model.cutoff, model.switch_width) == (6.0, 0.1)
+    if name != "EMLE":
+        assert (model._emle.cutoff, model._emle.switch_width) == (6.0, 0.1)
+
+    if script:
+        buffer = io.BytesIO()
+        torch.jit.save(torch.jit.script(model), buffer)
+        buffer.seek(0)
+        model = torch.jit.load(buffer)
+
+    cell = 14.0 * torch.eye(3, dtype=torch.float64, device=device)
+
+    def run(m, preprocess, use_switching_function):
+        x = xyz_qm.detach().to(torch.float64).requires_grad_()
+        y = xyz_mm.detach().to(torch.float64).requires_grad_()
+        energy = m(
+            atomic_numbers,
+            charges_mm.to(torch.float64),
+            x,
+            y,
+            cell=cell,
+            preprocess=preprocess,
+            use_switching_function=use_switching_function,
+        )
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y))
+
+    for preprocess in (False, True):
+        for use_switching_function in (False, True):
+            flags = (preprocess, use_switching_function)
+            for a, b in zip(run(model, *flags), run(reference, *flags)):
+                assert torch.allclose(a, b, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("name", ["EMLE", "ANI2xEMLE", "MACEEMLE"])
+def test_set_cutoff_values(name):
+    """
+    Check that set_cutoff keeps the switching width when it isn't given,
+    rejects invalid values, and that the model and any inner EMLE model
+    report the same values.
+    """
+    model = _create_cutoff_model(name, cutoff=12.0, switch_width=0.2, device=device)
+
+    def values():
+        result = (model.cutoff, model.switch_width)
+        if name != "EMLE":
+            assert (model._emle.cutoff, model._emle.switch_width) == result
+        return result
+
+    model.set_cutoff(8)
+    assert values() == (8.0, 0.2)
+    assert isinstance(model.cutoff, float)
+
+    for cutoff, switch_width, error in (
+        (0.0, None, ValueError),
+        (-1.0, None, ValueError),
+        ("8", None, TypeError),
+        (8.0, -0.1, ValueError),
+        (8.0, 1.5, ValueError),
+        (8.0, "0.1", TypeError),
+    ):
+        with pytest.raises(error):
+            model.set_cutoff(cutoff, switch_width)
+        assert values() == (8.0, 0.2)
+
+    model.set_cutoff(None)
+    assert values() == (None, 0.2)
 
 
 def test_switching_inner_region(atomic_numbers, charges_mm, xyz_qm, xyz_mm):

@@ -40,6 +40,9 @@ class EMLE(_torch.nn.Module):
     # only compiled when the operators are used.
     __constants__ = ["_use_fused_ops"]
 
+    # The properties are only available before the model is scripted.
+    __jit_unused_properties__ = ["cutoff", "switch_width"]
+
     def __init__(
         self,
         model=None,
@@ -180,19 +183,9 @@ class EMLE(_torch.nn.Module):
             if mm_charges.ndim != 1:
                 raise ValueError("'mm_charges' must be a 1D array")
 
-        if cutoff is not None:
-            if not isinstance(cutoff, (int, float)):
-                raise TypeError("'cutoff' must be of type 'float'")
-            if cutoff <= 0.0:
-                raise ValueError("'cutoff' must be greater than zero")
-            cutoff = float(cutoff)
-        self._cutoff = cutoff
-
-        if not isinstance(switch_width, (int, float)):
+        if switch_width is None:
             raise TypeError("'switch_width' must be of type 'float'")
-        if not 0.0 <= switch_width <= 1.0:
-            raise ValueError("'switch_width' must be in the range [0, 1]")
-        self._switch_width = float(switch_width)
+        self.set_cutoff(cutoff, switch_width)
 
         if model is not None:
             if not isinstance(model, str):
@@ -324,6 +317,55 @@ class EMLE(_torch.nn.Module):
             device=device,
             dtype=dtype,
         )
+
+    @property
+    def cutoff(self):
+        """
+        The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.
+        """
+        return self._cutoff
+
+    @property
+    def switch_width(self):
+        """
+        The fraction of the cutoff over which the switching function is
+        applied.
+        """
+        return self._switch_width
+
+    @_torch.jit.unused
+    def set_cutoff(self, cutoff, switch_width=None):
+        """
+        Set the QM/MM cutoff and, optionally, the width of the switching
+        function. This should be called before the model is scripted.
+
+        Parameters
+        ----------
+
+        cutoff: float
+            The QM/MM cutoff distance in Angstrom, or None for no cutoff.
+
+        switch_width: float
+            The fraction of 'cutoff' over which the switching function (if
+            requested) scales each QM/MM interaction smoothly to zero. If
+            zero, interactions beyond the cutoff are zeroed. If None, the
+            current value is kept.
+        """
+        if cutoff is not None:
+            if not isinstance(cutoff, (int, float)):
+                raise TypeError("'cutoff' must be of type 'float'")
+            if cutoff <= 0.0:
+                raise ValueError("'cutoff' must be greater than zero")
+            cutoff = float(cutoff)
+
+        if switch_width is not None:
+            if not isinstance(switch_width, (int, float)):
+                raise TypeError("'switch_width' must be of type 'float'")
+            if not 0.0 <= switch_width <= 1.0:
+                raise ValueError("'switch_width' must be in the range [0, 1]")
+            self._switch_width = float(switch_width)
+
+        self._cutoff = cutoff
 
     def to(self, *args, **kwargs):
         """
