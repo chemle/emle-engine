@@ -1,10 +1,9 @@
 Changelog
 =========
 
-[2.1.0](https://github.com/chemle/emle-engine/compare/v2.0.3...v2.1.0) - XXXX
+[2.1.0](https://github.com/chemle/emle-engine/compare/v2.0.3...v2.1.0) - Nov 2026
 -----------------------------------------------------------------------------
 
-* Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
 * Allow `EMLE` and `ANI2xEMLE` to be captured in a CUDA graph with pre-processing enabled, and add `dense_aev` and `use_fused_ops` options to `ANI2xEMLE`, which evaluate the ANI2x model with fixed shapes [#118](https://github.com/chemle/emle-engine/pull/118).
 * Allow `MACEEMLE` and `MACEEMLEJoint` to be captured in a CUDA graph, with a `dense_graph` option that passes all pairs of QM atoms to MACE. Add `dense_aev` and `use_fused_ops` options to `MACEEMLE`, and `use_fused_ops` to `MACEEMLEJoint` [#118](https://github.com/chemle/emle-engine/pull/118).
 * Fixed NaN gradients for zero-padded batches [#118](https://github.com/chemle/emle-engine/pull/118).
