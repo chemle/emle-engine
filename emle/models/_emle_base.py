@@ -1016,7 +1016,7 @@ class EMLEBase(_torch.nn.Module):
 
         switch_width: float
             The fraction of 'cutoff' over which the switching function is
-            applied.
+            applied. If zero, interactions beyond the cutoff are zeroed.
 
         Returns
         -------
@@ -1040,7 +1040,10 @@ class EMLEBase(_torch.nn.Module):
         T1 = rr * (-(r_inv**3)).unsqueeze(-1)
 
         if cutoff is not None:
-            switch = _switching_function(r, cutoff, switch_width)
+            if switch_width > 0.0:
+                switch = _switching_function(r, cutoff, switch_width)
+            else:
+                switch = (r <= cutoff).to(r.dtype)
             r_inv = r_inv * switch
             T0_slater = T0_slater * switch
             T1 = T1 * switch.unsqueeze(-1)

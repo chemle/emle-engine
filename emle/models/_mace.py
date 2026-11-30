@@ -250,6 +250,7 @@ class MACEEMLE(_torch.nn.Module):
             The fraction of 'cutoff' over which the switching function (if
             requested) scales each QM/MM interaction smoothly to zero, i.e.
             the switching region is [(1 - switch_width) * cutoff, cutoff].
+            If zero, interactions beyond the cutoff are zeroed.
 
         dense_graph: bool
             Whether to pass all pairs of QM atoms to the MACE model, rather
@@ -565,12 +566,11 @@ class MACEEMLE(_torch.nn.Module):
         preprocess: bool
             Whether to pre-process the input coordinates. This makes whole
             the QM region, re-images the MM atoms to their minimum image
-            position with respect to the QM region centre, and applies a hard
-            distance cutoff, zeroing the charges of MM atoms further than
-            'cutoff' (set in the constructor) from the nearest QM atom. The
-            processed coordinates are used by both the in vacuo and EMLE
-            models. Requires 'cutoff' to have been set when the model was
-            created.
+            position with respect to the QM region centre, and zeroes the
+            interaction of each QM/MM pair further apart than 'cutoff' (set
+            in the constructor). The processed coordinates are used by both
+            the in vacuo and EMLE models. Requires 'cutoff' to have been set
+            when the model was created.
 
         use_switching_function: bool
             Whether to scale each QM/MM interaction by a smooth switching
@@ -746,7 +746,7 @@ class MACEEMLE(_torch.nn.Module):
                 # Get the EMLE energy components. Pass only batch element i so
                 # that the coordinate tensors inside EMLE.forward are batch=1
                 # and consistent with the per-element loop here.
-                E_emle = self._emle(
+                E_emle = self._emle._forward(
                     atomic_numbers[i : i + 1],
                     charges_mm[i : i + 1],
                     xyz_qm[i : i + 1],
@@ -756,6 +756,7 @@ class MACEEMLE(_torch.nn.Module):
                     None,
                     False,
                     use_switching_function,
+                    preprocess or use_switching_function,
                 )
                 results_E_emle_static[i] = E_emle[0][0]
                 results_E_emle_induced[i] = E_emle[1][0]
@@ -850,6 +851,7 @@ class MACEEMLEJoint(_torch.nn.Module):
             The fraction of 'cutoff' over which the switching function (if
             requested) scales each QM/MM interaction smoothly to zero, i.e.
             the switching region is [(1 - switch_width) * cutoff, cutoff].
+            If zero, interactions beyond the cutoff are zeroed.
 
         dense_graph: bool
             Whether to pass all pairs of QM atoms to the MACE model, rather
@@ -1185,12 +1187,11 @@ class MACEEMLEJoint(_torch.nn.Module):
         preprocess: bool
             Whether to pre-process the input coordinates. This makes whole
             the QM region, re-images the MM atoms to their minimum image
-            position with respect to the QM region centre, and applies a hard
-            distance cutoff, zeroing the charges of MM atoms further than
-            'cutoff' (set in the constructor) from the nearest QM atom. The
-            processed coordinates are used by both the in vacuo and EMLE
-            models. Requires 'cutoff' to have been set when the model was
-            created.
+            position with respect to the QM region centre, and zeroes the
+            interaction of each QM/MM pair further apart than 'cutoff' (set
+            in the constructor). The processed coordinates are used by both
+            the in vacuo and EMLE models. Requires 'cutoff' to have been set
+            when the model was created.
 
         use_switching_function: bool
             Whether to scale each QM/MM interaction by a smooth switching
@@ -1414,7 +1415,7 @@ class MACEEMLEJoint(_torch.nn.Module):
                 # Get the EMLE energy components. Pass only batch element i so
                 # that external_params (batch=1) and the coordinate tensors are
                 # consistent inside EMLE's forward.
-                E_emle = self._emle(
+                E_emle = self._emle._forward(
                     atomic_numbers[i : i + 1],
                     charges_mm[i : i + 1],
                     xyz_qm[i : i + 1],
@@ -1424,6 +1425,7 @@ class MACEEMLEJoint(_torch.nn.Module):
                     external_params,
                     False,
                     use_switching_function,
+                    preprocess or use_switching_function,
                 )
                 results_E_emle_static[i] = E_emle[0][0]
                 results_E_emle_induced[i] = E_emle[1][0]

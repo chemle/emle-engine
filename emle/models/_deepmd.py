@@ -93,6 +93,7 @@ class DeePMDEMLE(_torch.nn.Module):
             The fraction of 'cutoff' over which the switching function (if
             requested) scales each QM/MM interaction smoothly to zero, i.e.
             the switching region is [(1 - switch_width) * cutoff, cutoff].
+            If zero, interactions beyond the cutoff are zeroed.
 
         device: torch.device
             The device on which to run the model.
@@ -349,12 +350,11 @@ class DeePMDEMLE(_torch.nn.Module):
         preprocess: bool
             Whether to pre-process the input coordinates. This makes whole
             the QM region, re-images the MM atoms to their minimum image
-            position with respect to the QM region centre, and applies a hard
-            distance cutoff, zeroing the charges of MM atoms further than
-            'cutoff' (set in the constructor) from the nearest QM atom. The
-            processed coordinates are used by both the in vacuo and EMLE
-            models. Requires 'cutoff' to have been set when the model was
-            created.
+            position with respect to the QM region centre, and zeroes the
+            interaction of each QM/MM pair further apart than 'cutoff' (set
+            in the constructor). The processed coordinates are used by both
+            the in vacuo and EMLE models. Requires 'cutoff' to have been set
+            when the model was created.
 
         use_switching_function: bool
             Whether to scale each QM/MM interaction by a smooth switching
@@ -453,7 +453,7 @@ class DeePMDEMLE(_torch.nn.Module):
             zeros = _torch.zeros(num_batches, dtype=self._dtype, device=device)
             return _torch.stack((E_vac, zeros, zeros))
 
-        E_emle = self._emle(
+        E_emle = self._emle._forward(
             atomic_numbers,
             charges_mm,
             xyz_qm,
@@ -463,6 +463,7 @@ class DeePMDEMLE(_torch.nn.Module):
             None,
             False,
             use_switching_function,
+            preprocess or use_switching_function,
         )
 
         return _torch.stack((E_vac, E_emle[0], E_emle[1]))

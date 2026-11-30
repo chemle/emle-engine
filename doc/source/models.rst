@@ -45,14 +45,14 @@ when creating the model, and pass ``preprocess=True`` when calling it:
         use_switching_function=True,
     )
 
-The pre-processing makes the QM region whole, re-images the MM atoms about
-the centre of the QM region, and zeroes the charges of MM atoms further than
-``cutoff`` from the nearest QM atom. The same coordinates are used by the in
-vacuo and embedding models. With ``use_switching_function=True``, each
-QM/MM interaction is also scaled smoothly to zero over the last
-``switch_width`` fraction of the cutoff, using the distance between the
-pair. This keeps the energy continuous when an MM atom moves across the
-cutoff of any QM atom.
+The pre-processing makes the QM region whole and re-images the MM atoms
+about the centre of the QM region. The same coordinates are used by the in
+vacuo and embedding models. The cutoff is then applied to each QM/MM pair,
+using the distance between them. With ``use_switching_function=True``, each
+interaction is scaled smoothly to zero over the last ``switch_width``
+fraction of the cutoff, which keeps the energy continuous when an MM atom
+moves across the cutoff of any QM atom. Without it, interactions beyond the
+cutoff are zeroed, which is the same as a ``switch_width`` of zero.
 
 ``cell`` holds the cell vectors as rows, in Angstrom, with shape (3, 3) or
 (BATCH, 3, 3). If it is ``None`` the system is treated as non-periodic. For
@@ -63,8 +63,8 @@ for TorchScript models on GPUs, and inside a CUDA graph.
 
 To use your own cutoff, e.g. one set by the simulation engine, apply the same
 pre-processing with :func:`emle.models.preprocess` and call the model with
-``preprocess=False``. The model then only needs to be created with a cutoff
-for the switching function:
+``preprocess=False``. This also zeroes the charges of MM atoms that are
+beyond the cutoff of every QM atom:
 
 .. code-block:: python
 
@@ -78,8 +78,9 @@ for the switching function:
     energy = model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell=cell)
 
 Pass ``cell`` to the model as well, so that it uses the minimum image. To
-switch the interactions, create the model with the same ``cutoff`` and call
-it with ``use_switching_function=True``.
+apply the cutoff to each pair, create the model with the same ``cutoff`` and
+call it with ``use_switching_function=True``, using ``switch_width=0`` for a
+hard cutoff.
 
 CUDA graphs
 -----------

@@ -915,14 +915,19 @@ def test_deepmd_cutoff(
 @pytest.mark.parametrize("script", [False, True])
 def test_preprocess_function(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
-    Check that the public preprocess function matches the pre-processing
-    performed by EMLE.forward.
+    Check that the public preprocess function, followed by the per-pair
+    cutoff or switching function, matches the pre-processing performed by
+    EMLE.forward.
     """
     cutoff = 6.0
     box_length = 30.0
     cell = box_length * torch.eye(3, dtype=xyz_qm.dtype, device=xyz_qm.device)
 
-    model = EMLE(cutoff=cutoff, dtype=dtype, device=device)
+    # Without switching, the cutoff is the zero-width switching function.
+    models = {
+        False: EMLE(cutoff=cutoff, switch_width=0.0, dtype=dtype, device=device),
+        True: EMLE(cutoff=cutoff, dtype=dtype, device=device),
+    }
     func = torch.jit.script(preprocess) if script else preprocess
 
     # Split the QM region across the periodic boundary.
@@ -931,6 +936,7 @@ def test_preprocess_function(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm)
     xyz_mm = xyz_mm.detach()
 
     for use_switching_function in (False, True):
+        model = models[use_switching_function]
         energy_ref = model(
             atomic_numbers,
             charges_mm,
@@ -955,7 +961,7 @@ def test_preprocess_function(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm)
             x,
             y,
             cell,
-            use_switching_function=use_switching_function,
+            use_switching_function=True,
         )
         assert torch.allclose(energy, energy_ref)
 
@@ -990,7 +996,7 @@ def test_preprocess_function(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm)
             x,
             y,
             cell_batch,
-            use_switching_function=use_switching_function,
+            use_switching_function=True,
         )
         assert torch.allclose(energy, energy_ref)
 
@@ -1028,7 +1034,8 @@ def test_minimum_image_qm_mm(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
         ).sum()
 
     def reference(xq, xm):
-        # Explicit minimum image displacements in the cubic box.
+        # Explicit minimum image displacements in the cubic box, with the
+        # cutoff applied to each pair.
         rr = xm.unsqueeze(0) - xq.unsqueeze(1)
         rr = rr - box_length * torch.round(rr / box_length)
         rr = (rr * ANGSTROM_TO_BOHR).unsqueeze(0)
@@ -1040,10 +1047,11 @@ def test_minimum_image_qm_mm(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
             torch.zeros(1, dtype=torch.int64, device=device),
         )
         mask = torch.ones_like(r, dtype=torch.bool)[:, :, :1]
+        step = (r <= cutoff * ANGSTROM_TO_BOHR).to(r.dtype)
         mesh_data = (
-            1.0 / r,
-            EMLEBase._get_T0_slater(r, s.unsqueeze(2)),
-            rr * (-(r**-3)).unsqueeze(-1),
+            step / r,
+            step * EMLEBase._get_T0_slater(r, s.unsqueeze(2)),
+            rr * (-step * r**-3).unsqueeze(-1),
             r,
         )
         E_static = model._emle_base.get_static_energy(
@@ -1120,7 +1128,12 @@ def test_minimum_image_large_box(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
             cutoff,
         )
         energy_ref = model(
-            atomic_numbers, q, x, y, use_switching_function=use_switching_function
+            atomic_numbers,
+            q,
+            x,
+            y,
+            preprocess=True,
+            use_switching_function=use_switching_function,
         )
 
         assert torch.allclose(energy, energy_ref)
@@ -1130,7 +1143,7 @@ def test_switching_pair_image(atomic_numbers, xyz_qm):
     """
     Check that the energy and forces are continuous when the minimum image of
     an MM atom changes for one QM atom, while it stays within the cutoff of
-    another.
+    another, with or without the switching function.
     """
     cutoff = 6.0
     box_length = 14.0
@@ -1144,7 +1157,7 @@ def test_switching_pair_image(atomic_numbers, xyz_qm):
     atom_a = xyz_qm[:, 0].argmax()
     atom_b = xyz_qm[:, 0].argmin()
 
-    def run(dx, use_switching_function):
+    def run(dx, use_switching_function, preprocess=True):
         xq = xyz_qm.clone().requires_grad_()
         offset = torch.tensor(
             [0.5 * box_length + dx, 2.0, 0.0], dtype=torch.float64, device=device
@@ -1157,20 +1170,22 @@ def test_switching_pair_image(atomic_numbers, xyz_qm):
             xq,
             xm,
             cell,
-            preprocess=True,
+            preprocess=preprocess,
             use_switching_function=use_switching_function,
         ).sum()
         return (energy,) + torch.autograd.grad(energy, (xq, xm))
 
-    before = run(-1e-8, True)
-    after = run(1e-8, True)
-    assert torch.allclose(before[0], after[0], atol=1e-9)
-    for grad_before, grad_after in zip(before[1:], after[1:]):
-        assert torch.allclose(grad_before, grad_after, atol=1e-7)
+    # With the cutoff applied to each pair, with or without switching.
+    for use_switching_function in (True, False):
+        before = run(-1e-8, use_switching_function)
+        after = run(1e-8, use_switching_function)
+        assert torch.allclose(before[0], after[0], atol=1e-9)
+        for grad_before, grad_after in zip(before[1:], after[1:]):
+            assert torch.allclose(grad_before, grad_after, atol=1e-7)
 
-    # Without the switching function, the change of image is a discontinuity.
-    before = run(-1e-8, False)
-    after = run(1e-8, False)
+    # Without a cutoff, the change of image is a discontinuity.
+    before = run(-1e-8, False, False)
+    after = run(1e-8, False, False)
     assert not torch.allclose(before[0], after[0], atol=1e-7)
     assert not torch.allclose(before[2], after[2], atol=1e-5)
 
@@ -1227,6 +1242,30 @@ def test_switching_gradients(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
                     e_plus, e_minus = energy(xyz_qm, plus), energy(xyz_qm, minus)
                 fd = (e_plus - e_minus) / (2 * h)
                 assert torch.allclose(grad[i, k], fd, rtol=1e-5, atol=1e-8)
+
+
+def test_pair_cutoff(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that, without the switching function, the cutoff is applied to each
+    QM/MM pair as the zero-width limit of the switching function.
+    """
+    cell = 14.0 * torch.eye(3, dtype=torch.float64, device=device)
+    args = (
+        atomic_numbers,
+        charges_mm.to(torch.float64),
+        xyz_qm.detach().to(torch.float64),
+        xyz_mm.detach().to(torch.float64),
+        cell,
+    )
+
+    model = EMLE(cutoff=6.0, dtype=torch.float64, device=device)
+    energy = model(*args, preprocess=True)
+    for switch_width in (0.0, 1e-9):
+        model = EMLE(
+            cutoff=6.0, switch_width=switch_width, dtype=torch.float64, device=device
+        )
+        energy_ref = model(*args, preprocess=True, use_switching_function=True)
+        assert torch.allclose(energy, energy_ref, rtol=1e-10, atol=0.0)
 
 
 def test_switching_inner_region(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
@@ -1336,16 +1375,24 @@ def test_cell_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
 
 
 @pytest.mark.skipif(not has_sire, reason="sire is not installed")
-@pytest.mark.xfail(
-    reason="Sire applies the cutoff and switching function to each MM atom, "
-    "using direct distances, rather than to each QM/MM pair"
+@pytest.mark.parametrize(
+    "use_switching_function",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="Sire switches each MM charge, rather than each QM/MM pair",
+            ),
+        ),
+    ],
 )
-@pytest.mark.parametrize("use_switching_function", [False, True])
 def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
     """
-    Check that the pre-processing performed by EMLE.forward when
-    'preprocess=True' (make whole, minimum image, hard cutoff) reproduces
-    the electrostatic embedding energy computed by a real Sire QM/MM engine.
+    Check that EMLE's pre-processing (make whole, re-image and cutoff)
+    reproduces the electrostatic embedding energy and forces computed by a
+    real Sire QM/MM engine.
     """
     import ase
     import openmm
@@ -1432,17 +1479,15 @@ def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
     # Make sure the model can be converted to TorchScript.
     model = torch.jit.script(model)
 
-    energy_test = model(
-        atomic_numbers,
-        charges_mm_all,
-        xyz_qm,
-        xyz_mm_all,
-        cell,
-        0,
-        None,
-        True,
-        use_switching_function,
-    )
+    # The model is evaluated without a cell, since the per-pair minimum image
+    # differs from Sire's centred coordinates for some pairs in this box.
+    def energy(x_qm, x_mm):
+        x, y, q = preprocess(atomic_numbers, charges_mm_all, x_qm, x_mm, cell, cutoff)
+        return model(
+            atomic_numbers, q, x, y, None, 0, None, False, use_switching_function
+        )
+
+    energy_test = energy(xyz_qm, xyz_mm_all)
 
     assert torch.allclose(energy_ref, energy_test.sum(), atol=1e-5)
 
@@ -1462,17 +1507,7 @@ def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
     # Model forces via autograd.
     xyz_qm.requires_grad_(True)
     xyz_mm_all.requires_grad_(True)
-    energy_test = model(
-        atomic_numbers,
-        charges_mm_all,
-        xyz_qm,
-        xyz_mm_all,
-        cell,
-        0,
-        None,
-        True,
-        use_switching_function,
-    )
+    energy_test = energy(xyz_qm, xyz_mm_all)
     grad_qm, grad_mm = torch.autograd.grad(energy_test.sum(), [xyz_qm, xyz_mm_all])
     forces_test = -torch.cat([grad_qm, grad_mm])
 
