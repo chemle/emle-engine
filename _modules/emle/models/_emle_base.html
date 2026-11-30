@@ -200,6 +200,9 @@
 <li class="toctree-l1"><a class="reference internal" href="../../../dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="../../../analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -209,6 +212,7 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../api/index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_models.html">emle.models</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_calculator.html">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api/index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_train.html">emle.train</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_backends.html">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_analyzer.html">emle._analyzer</a></li>
@@ -644,11 +648,10 @@
 <span class="sd">        Returns</span>
 <span class="sd">        -------</span>
 
-<span class="sd">        result: (torch.Tensor (N_BATCH, N_QM_ATOMS,),</span>
-<span class="sd">                 torch.Tensor (N_BATCH, N_QM_ATOMS,),</span>
-<span class="sd">                 torch.Tensor (N_BATCH, N_QM_ATOMS,),</span>
-<span class="sd">                 torch.Tensor (N_BATCH, N_QM_ATOMS * 3, N_QM_ATOMS * 3,))</span>
-<span class="sd">            Valence widths, core charges, valence charges, A_thole tensor</span>
+<span class="sd">        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]</span>
+<span class="sd">            Valence widths, core charges and valence charges, with shape</span>
+<span class="sd">            (N_BATCH, N_QM_ATOMS), and the A_thole tensor, with shape</span>
+<span class="sd">            (N_BATCH, N_QM_ATOMS * 3, N_QM_ATOMS * 3).</span>
 <span class="sd">        """</span>
 
         <span class="c1"># Mask for padded coordinates.</span>
@@ -1056,7 +1059,7 @@
         <span class="n">q_core</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">q_val</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">charges_mm</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">mesh_data</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span>
+        <span class="n">mesh_data</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span>
         <span class="n">mu</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
@@ -1103,7 +1106,7 @@
         <span class="n">A_thole</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">charges_mm</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">s</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">mesh_data</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span>
+        <span class="n">mesh_data</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span>
         <span class="n">mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
@@ -1141,7 +1144,7 @@
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_get_mu_ind</span><span class="p">(</span>
         <span class="n">A</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">mesh_data</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span>
+        <span class="n">mesh_data</span><span class="p">:</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span>
         <span class="n">q</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">s</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
@@ -1177,8 +1180,10 @@
 <span class="sd">            Array of induced dipoles</span>
 <span class="sd">        """</span>
 
-        <span class="n">r</span> <span class="o">=</span> <span class="mf">1.0</span> <span class="o">/</span> <span class="n">mesh_data</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="n">f1</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">EMLEBase</span><span class="o">.</span><span class="n">_get_f1_slater</span><span class="p">(</span><span class="n">r</span><span class="p">,</span> <span class="n">s</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span> <span class="o">*</span> <span class="mf">2.0</span><span class="p">),</span> <span class="mf">0.0</span><span class="p">)</span>
+        <span class="c1"># Padding atoms get unit distances and widths to keep gradients finite.</span>
+        <span class="n">r</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">mesh_data</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span> <span class="mf">1.0</span><span class="p">)</span>
+        <span class="n">s</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">s</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">)</span>
+        <span class="n">f1</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">EMLEBase</span><span class="o">.</span><span class="n">_get_f1_slater</span><span class="p">(</span><span class="n">r</span><span class="p">,</span> <span class="n">s</span> <span class="o">*</span> <span class="mf">2.0</span><span class="p">),</span> <span class="mf">0.0</span><span class="p">)</span>
         <span class="c1"># Combine the scalar weights first, so the (N_BATCH, N_QM_ATOMS,</span>
         <span class="c1"># N_MM_ATOMS, 3) T1 tensor is only multiplied once.</span>
         <span class="n">w</span> <span class="o">=</span> <span class="n">f1</span> <span class="o">*</span> <span class="n">q</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
@@ -1263,8 +1268,11 @@
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_get_mesh_data</span><span class="p">(</span>
-        <span class="n">xyz</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">xyz_mesh</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">s</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">mask</span><span class="p">:</span> <span class="n">Tensor</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">]:</span>
+        <span class="n">xyz</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">xyz_mesh</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">s</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Internal method, calculates mesh_data object.</span>
 
@@ -1286,22 +1294,23 @@
 <span class="sd">        Returns</span>
 <span class="sd">        -------</span>
 
-<span class="sd">        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor]</span>
-<span class="sd">            Tuple of mesh data objects.</span>
+<span class="sd">        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]</span>
+<span class="sd">            The inverse distances, the Slater T0 tensor, the T1 tensor and the</span>
+<span class="sd">            distances. Pairs at zero distance are excluded.</span>
 <span class="sd">        """</span>
         <span class="n">rr</span> <span class="o">=</span> <span class="n">xyz_mesh</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span> <span class="o">-</span> <span class="n">xyz</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>
-        <span class="n">r</span> <span class="o">=</span> <span class="p">(</span><span class="n">rr</span> <span class="o">*</span> <span class="n">rr</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">sqrt</span><span class="p">()</span>
+        <span class="n">r2</span> <span class="o">=</span> <span class="p">(</span><span class="n">rr</span> <span class="o">*</span> <span class="n">rr</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
 
-        <span class="c1"># Mask for padded coordinates; +1e-10 keeps the autograd graph free of</span>
-        <span class="c1"># inf/nan even where mask is False.</span>
-        <span class="n">r_inv</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="mf">1.0</span> <span class="o">/</span> <span class="p">(</span><span class="n">r</span> <span class="o">+</span> <span class="mf">1e-10</span><span class="p">),</span> <span class="mf">0.0</span><span class="p">)</span>
-        <span class="n">T0_slater</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">EMLEBase</span><span class="o">.</span><span class="n">_get_T0_slater</span><span class="p">(</span><span class="n">r</span><span class="p">,</span> <span class="n">s</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">)),</span> <span class="mf">0.0</span><span class="p">)</span>
+        <span class="c1"># Exclude padded QM atoms, and MM atoms on top of a QM atom, using unit</span>
+        <span class="c1"># distances for them so that the gradients stay finite.</span>
+        <span class="n">pair</span> <span class="o">=</span> <span class="n">mask</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">r2</span> <span class="o">&gt;</span> <span class="mf">0.0</span><span class="p">)</span>
+        <span class="n">r</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">pair</span><span class="p">,</span> <span class="n">r2</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span><span class="o">.</span><span class="n">sqrt</span><span class="p">()</span>
+        <span class="n">r_inv</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">pair</span><span class="p">,</span> <span class="mf">1.0</span> <span class="o">/</span> <span class="p">(</span><span class="n">r</span> <span class="o">+</span> <span class="mf">1e-10</span><span class="p">),</span> <span class="mf">0.0</span><span class="p">)</span>
+        <span class="n">s</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">s</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">)</span>
+        <span class="n">T0_slater</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">pair</span><span class="p">,</span> <span class="n">EMLEBase</span><span class="o">.</span><span class="n">_get_T0_slater</span><span class="p">(</span><span class="n">r</span><span class="p">,</span> <span class="n">s</span><span class="p">),</span> <span class="mf">0.0</span><span class="p">)</span>
+        <span class="n">T1</span> <span class="o">=</span> <span class="n">rr</span> <span class="o">*</span> <span class="p">(</span><span class="o">-</span><span class="p">(</span><span class="n">r_inv</span><span class="o">**</span><span class="mi">3</span><span class="p">))</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
 
-        <span class="k">return</span> <span class="p">(</span>
-            <span class="n">r_inv</span><span class="p">,</span>
-            <span class="n">T0_slater</span><span class="p">,</span>
-            <span class="n">rr</span> <span class="o">*</span> <span class="p">(</span><span class="o">-</span><span class="p">(</span><span class="n">r_inv</span><span class="o">**</span><span class="mi">3</span><span class="p">))</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">),</span>
-        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">r_inv</span><span class="p">,</span> <span class="n">T0_slater</span><span class="p">,</span> <span class="n">T1</span><span class="p">,</span> <span class="n">r</span>
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_get_f1_slater</span><span class="p">(</span><span class="n">r</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">s</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
@@ -1361,7 +1370,7 @@
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             

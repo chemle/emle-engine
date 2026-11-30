@@ -200,6 +200,9 @@
 <li class="toctree-l1"><a class="reference internal" href="../../../dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="../../../analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -209,6 +212,7 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../api/index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_models.html">emle.models</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_calculator.html">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api/index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_train.html">emle.train</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_backends.html">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_analyzer.html">emle._analyzer</a></li>
@@ -274,6 +278,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Tuple</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">._emle</span><span class="w"> </span><span class="kn">import</span> <span class="n">EMLE</span> <span class="k">as</span> <span class="n">_EMLE</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">_apply_cutoff</span><span class="p">,</span> <span class="n">_check_elements</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.</span><span class="w"> </span><span class="kn">import</span> <span class="n">_patches</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._emle_aev_computer</span><span class="w"> </span><span class="kn">import</span> <span class="n">_cuaev_available</span>
 
@@ -288,6 +293,139 @@
     <span class="n">module</span><span class="o">.</span><span class="n">_aev</span> <span class="o">=</span> <span class="n">output</span>
 
 
+<span class="k">class</span><span class="w"> </span><span class="nc">_StackedLayer</span><span class="p">(</span><span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    A linear layer of every species network of every ensemble member, with</span>
+<span class="sd">    the weights zero-padded to a common size and stacked.</span>
+<span class="sd">    """</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">layers</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Constructor.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+
+<span class="sd">        layers: List[List[torch.nn.Linear]]</span>
+<span class="sd">            The layers, indexed by ensemble member then species.</span>
+<span class="sd">        """</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+
+        <span class="n">in_dim</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">layer</span><span class="o">.</span><span class="n">in_features</span> <span class="k">for</span> <span class="n">member</span> <span class="ow">in</span> <span class="n">layers</span> <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="n">member</span><span class="p">)</span>
+        <span class="n">out_dim</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">layer</span><span class="o">.</span><span class="n">out_features</span> <span class="k">for</span> <span class="n">member</span> <span class="ow">in</span> <span class="n">layers</span> <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="n">member</span><span class="p">)</span>
+        <span class="n">first</span> <span class="o">=</span> <span class="n">layers</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">weight</span>
+        <span class="n">weight</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+            <span class="nb">len</span><span class="p">(</span><span class="n">layers</span><span class="p">),</span>
+            <span class="nb">len</span><span class="p">(</span><span class="n">layers</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+            <span class="n">in_dim</span><span class="p">,</span>
+            <span class="n">out_dim</span><span class="p">,</span>
+            <span class="n">dtype</span><span class="o">=</span><span class="n">first</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">first</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">bias</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
+            <span class="nb">len</span><span class="p">(</span><span class="n">layers</span><span class="p">),</span>
+            <span class="nb">len</span><span class="p">(</span><span class="n">layers</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+            <span class="mi">1</span><span class="p">,</span>
+            <span class="n">out_dim</span><span class="p">,</span>
+            <span class="n">dtype</span><span class="o">=</span><span class="n">first</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="n">first</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">with</span> <span class="n">_torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+            <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">member</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">layers</span><span class="p">):</span>
+                <span class="k">for</span> <span class="n">j</span><span class="p">,</span> <span class="n">layer</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">member</span><span class="p">):</span>
+                    <span class="n">weight</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">,</span> <span class="p">:</span> <span class="n">layer</span><span class="o">.</span><span class="n">in_features</span><span class="p">,</span> <span class="p">:</span> <span class="n">layer</span><span class="o">.</span><span class="n">out_features</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                        <span class="n">layer</span><span class="o">.</span><span class="n">weight</span><span class="o">.</span><span class="n">T</span>
+                    <span class="p">)</span>
+                    <span class="k">if</span> <span class="n">layer</span><span class="o">.</span><span class="n">bias</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                        <span class="n">bias</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="p">:</span> <span class="n">layer</span><span class="o">.</span><span class="n">out_features</span><span class="p">]</span> <span class="o">=</span> <span class="n">layer</span><span class="o">.</span><span class="n">bias</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span><span class="s2">"weight"</span><span class="p">,</span> <span class="n">weight</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span><span class="s2">"bias"</span><span class="p">,</span> <span class="n">bias</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">_torch</span><span class="o">.</span><span class="n">matmul</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">weight</span><span class="p">)</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">bias</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_StackedANINetworks</span><span class="p">(</span><span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Evaluate TorchANI's atomic networks without data-dependent shapes, so that</span>
+<span class="sd">    they can be captured in a CUDA graph. Every species network is evaluated</span>
+<span class="sd">    for every atom, and each atom's energy is then selected by its species.</span>
+<span class="sd">    """</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">networks</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Constructor.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+
+<span class="sd">        networks: torchani.nn.Ensemble or torchani.nn.ANINetworks</span>
+<span class="sd">            The atomic networks of an ANI model.</span>
+<span class="sd">        """</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+
+        <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">networks</span><span class="p">,</span> <span class="s2">"members"</span><span class="p">):</span>
+            <span class="n">members</span> <span class="o">=</span> <span class="p">[</span><span class="n">networks</span><span class="o">.</span><span class="n">members</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">networks</span><span class="o">.</span><span class="n">active_members_idxs</span><span class="p">]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">members</span> <span class="o">=</span> <span class="p">[</span><span class="n">networks</span><span class="p">]</span>
+
+        <span class="n">nets</span> <span class="o">=</span> <span class="p">[</span><span class="nb">list</span><span class="p">(</span><span class="n">member</span><span class="o">.</span><span class="n">atomics</span><span class="o">.</span><span class="n">values</span><span class="p">())</span> <span class="k">for</span> <span class="n">member</span> <span class="ow">in</span> <span class="n">members</span><span class="p">]</span>
+        <span class="k">for</span> <span class="n">member</span> <span class="ow">in</span> <span class="n">nets</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">net</span> <span class="ow">in</span> <span class="n">member</span><span class="p">:</span>
+                <span class="k">if</span> <span class="nb">type</span><span class="p">(</span><span class="n">net</span><span class="o">.</span><span class="n">activation</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span> <span class="o">!=</span> <span class="s2">"TightCELU"</span><span class="p">:</span>
+                    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                        <span class="s2">"Only ANI networks with CELU activations are supported"</span>
+                    <span class="p">)</span>
+                <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">net</span><span class="o">.</span><span class="n">layers</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">nets</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">layers</span><span class="p">):</span>
+                    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                        <span class="s2">"All ANI networks must have the same number of layers"</span>
+                    <span class="p">)</span>
+
+        <span class="bp">self</span><span class="o">.</span><span class="n">_num_species</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">nets</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_layers</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span>
+            <span class="p">[</span>
+                <span class="n">_StackedLayer</span><span class="p">([[</span><span class="n">net</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="k">for</span> <span class="n">net</span> <span class="ow">in</span> <span class="n">member</span><span class="p">]</span> <span class="k">for</span> <span class="n">member</span> <span class="ow">in</span> <span class="n">nets</span><span class="p">])</span>
+                <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">nets</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">layers</span><span class="p">))</span>
+            <span class="p">]</span>
+            <span class="o">+</span> <span class="p">[</span><span class="n">_StackedLayer</span><span class="p">([[</span><span class="n">net</span><span class="o">.</span><span class="n">final_layer</span> <span class="k">for</span> <span class="n">net</span> <span class="ow">in</span> <span class="n">member</span><span class="p">]</span> <span class="k">for</span> <span class="n">member</span> <span class="ow">in</span> <span class="n">nets</span><span class="p">])]</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">elem_idxs</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">aev</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Compute the ensemble averaged energy.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+
+<span class="sd">        elem_idxs: torch.Tensor (N_BATCH, MAX_N_ATOMS)</span>
+<span class="sd">            The element indices (-1 for padding).</span>
+
+<span class="sd">        aev: torch.Tensor (N_BATCH, MAX_N_ATOMS, N_AEV_COMPONENTS)</span>
+<span class="sd">            The atomic environment vectors.</span>
+
+<span class="sd">        Returns</span>
+<span class="sd">        -------</span>
+
+<span class="sd">        energies: torch.Tensor (N_BATCH,)</span>
+<span class="sd">            The energies in Hartree.</span>
+<span class="sd">        """</span>
+        <span class="n">n_batch</span><span class="p">,</span> <span class="n">n_atoms</span> <span class="o">=</span> <span class="n">elem_idxs</span><span class="o">.</span><span class="n">shape</span>
+        <span class="n">x</span> <span class="o">=</span> <span class="n">aev</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">n_batch</span> <span class="o">*</span> <span class="n">n_atoms</span><span class="p">,</span> <span class="n">aev</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>
+        <span class="n">n_layers</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_layers</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">layer</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_layers</span><span class="p">):</span>
+            <span class="n">x</span> <span class="o">=</span> <span class="n">layer</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">i</span> <span class="o">&lt;</span> <span class="n">n_layers</span> <span class="o">-</span> <span class="mi">1</span><span class="p">:</span>
+                <span class="n">x</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">functional</span><span class="o">.</span><span class="n">celu</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">alpha</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
+
+        <span class="n">onehot</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">elem_idxs</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
+            <span class="o">==</span> <span class="n">_torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_num_species</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">elem_idxs</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+        <span class="n">atomic</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">einsum</span><span class="p">(</span><span class="s2">"msn,ns-&gt;mn"</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">squeeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">),</span> <span class="n">onehot</span><span class="p">)</span>
+
+        <span class="k">return</span> <span class="n">atomic</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_batch</span><span class="p">,</span> <span class="n">n_atoms</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+
+
 <div class="viewcode-block" id="ANI2xEMLE">
 <a class="viewcode-back" href="../../../api/index_models.html#emle.models.ANI2xEMLE">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">ANI2xEMLE</span><span class="p">(</span><span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
@@ -296,9 +434,9 @@
 <span class="sd">    static and induced EMLE energy components.</span>
 <span class="sd">    """</span>
 
-    <span class="c1"># A TorchScript constant, so that the cuAEV strategy selection in forward</span>
-    <span class="c1"># is only compiled for ANI2x models that can use it.</span>
-    <span class="n">__constants__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"_cuaev"</span><span class="p">]</span>
+    <span class="c1"># TorchScript constants, so that the cuAEV strategy selection and the</span>
+    <span class="c1"># capturable in vacuo path in forward are only compiled when used.</span>
+    <span class="n">__constants__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"_cuaev"</span><span class="p">,</span> <span class="s2">"_capturable"</span><span class="p">]</span>
 
     <span class="c1"># Class attributes.</span>
 
@@ -306,6 +444,9 @@
     <span class="c1"># we need to check for an object of type torch.nn.Module, and that it has</span>
     <span class="c1"># the required _is_emle attribute.</span>
     <span class="n">_is_emle</span> <span class="o">=</span> <span class="kc">True</span>
+
+    <span class="c1"># The properties are only available before the model is scripted.</span>
+    <span class="n">__jit_unused_properties__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"cutoff"</span><span class="p">,</span> <span class="s2">"switch_width"</span><span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -316,6 +457,10 @@
         <span class="n">qm_charge</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
         <span class="n">model_index</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
         <span class="n">ani2x_model</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+        <span class="n">cutoff</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+        <span class="n">switch_width</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span>
+        <span class="n">dense_aev</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">use_fused_ops</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
         <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
         <span class="n">dtype</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="p">):</span>
@@ -367,6 +512,32 @@
 <span class="sd">            created. Please ensure that the model was created using</span>
 <span class="sd">            periodic_table_index=True.</span>
 
+<span class="sd">        cutoff: float</span>
+<span class="sd">            The QM/MM cutoff distance in Angstrom. This is only used when</span>
+<span class="sd">            'preprocess' or 'use_switching_function' is requested when</span>
+<span class="sd">            calling the forward method, in which case it is required. MM</span>
+<span class="sd">            atoms further than this distance from the nearest QM atom will</span>
+<span class="sd">            not contribute to the embedding.</span>
+
+<span class="sd">        switch_width: float</span>
+<span class="sd">            The fraction of 'cutoff' over which the switching function (if</span>
+<span class="sd">            requested) scales the MM charges smoothly to zero, i.e. the</span>
+<span class="sd">            switching region is [(1 - switch_width) * cutoff, cutoff].</span>
+
+<span class="sd">        dense_aev: bool</span>
+<span class="sd">            Whether to compute the AEVs with a dense implementation (all atom</span>
+<span class="sd">            pairs and triples) instead of TorchANI, and evaluate the ANI2x</span>
+<span class="sd">            networks with fixed shapes. This gives the same results and</span>
+<span class="sd">            allows the model to be captured in a CUDA graph. See</span>
+<span class="sd">            :class:`emle.models.EMLE` for the limitations of the dense AEVs.</span>
+
+<span class="sd">        use_fused_ops: bool</span>
+<span class="sd">            Whether to use the fused C++/CUDA operators (see emle._ops) for the</span>
+<span class="sd">            QM/MM electrostatics and, on CUDA devices, the AEVs, and evaluate</span>
+<span class="sd">            the ANI2x networks with fixed shapes. This gives the same results</span>
+<span class="sd">            and allows the model to be captured in a CUDA graph. See</span>
+<span class="sd">            :class:`emle.models.EMLE` for the requirements.</span>
+
 <span class="sd">        device: torch.device</span>
 <span class="sd">            The device on which to run the model.</span>
 
@@ -376,6 +547,16 @@
 
         <span class="c1"># Call the base class constructor.</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">dense_aev</span><span class="p">,</span> <span class="nb">bool</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'dense_aev' must be of type 'bool'"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_dense_aev</span> <span class="o">=</span> <span class="n">dense_aev</span>
+
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">use_fused_ops</span><span class="p">,</span> <span class="nb">bool</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'use_fused_ops' must be of type 'bool'"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_use_fused_ops</span> <span class="o">=</span> <span class="n">use_fused_ops</span>
+
+        <span class="bp">self</span><span class="o">.</span><span class="n">_capturable</span> <span class="o">=</span> <span class="n">dense_aev</span> <span class="ow">or</span> <span class="n">use_fused_ops</span>
 
         <span class="k">if</span> <span class="n">model_index</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">model_index</span><span class="p">,</span> <span class="nb">int</span><span class="p">):</span>
@@ -404,9 +585,12 @@
             <span class="n">alpha_mode</span><span class="o">=</span><span class="n">alpha_mode</span><span class="p">,</span>
             <span class="n">mm_charges</span><span class="o">=</span><span class="n">mm_charges</span><span class="p">,</span>
             <span class="n">qm_charge</span><span class="o">=</span><span class="n">qm_charge</span><span class="p">,</span>
+            <span class="n">cutoff</span><span class="o">=</span><span class="n">cutoff</span><span class="p">,</span>
+            <span class="n">switch_width</span><span class="o">=</span><span class="n">switch_width</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">,</span>
             <span class="n">create_aev_calculator</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+            <span class="n">use_fused_ops</span><span class="o">=</span><span class="n">use_fused_ops</span><span class="p">,</span>
         <span class="p">)</span>
 
         <span class="k">if</span> <span class="n">ani2x_model</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -447,6 +631,83 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">aev_computer</span><span class="o">.</span><span class="n">_aev</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_aev_hook</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">aev_computer</span><span class="o">.</span><span class="n">register_forward_hook</span><span class="p">(</span><span class="n">_aev_hook</span><span class="p">)</span>
 
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_capturable</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_create_capturable</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_create_capturable</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Create the AEV computer and atomic networks for the capturable in</span>
+<span class="sd">        vacuo path, using the terms and weights of the ANI2x model.</span>
+<span class="sd">        """</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">._emle_aev_computer</span><span class="w"> </span><span class="kn">import</span> <span class="n">EMLEAEVComputer</span>
+
+        <span class="n">aev_computer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">aev_computer</span>
+        <span class="n">radial</span> <span class="o">=</span> <span class="n">aev_computer</span><span class="o">.</span><span class="n">radial</span>
+        <span class="n">angular</span> <span class="o">=</span> <span class="n">aev_computer</span><span class="o">.</span><span class="n">angular</span>
+        <span class="n">hypers</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="s2">"EtaR"</span><span class="p">:</span> <span class="n">radial</span><span class="o">.</span><span class="n">eta</span><span class="p">,</span>
+            <span class="s2">"ShfR"</span><span class="p">:</span> <span class="n">radial</span><span class="o">.</span><span class="n">shifts</span><span class="o">.</span><span class="n">flatten</span><span class="p">(),</span>
+            <span class="s2">"Rcr"</span><span class="p">:</span> <span class="n">radial</span><span class="o">.</span><span class="n">cutoff</span><span class="p">,</span>
+            <span class="s2">"EtaA"</span><span class="p">:</span> <span class="n">angular</span><span class="o">.</span><span class="n">eta</span><span class="p">,</span>
+            <span class="s2">"Zeta"</span><span class="p">:</span> <span class="n">angular</span><span class="o">.</span><span class="n">zeta</span><span class="p">,</span>
+            <span class="s2">"ShfA"</span><span class="p">:</span> <span class="n">angular</span><span class="o">.</span><span class="n">shifts</span><span class="o">.</span><span class="n">flatten</span><span class="p">(),</span>
+            <span class="s2">"ShfZ"</span><span class="p">:</span> <span class="n">angular</span><span class="o">.</span><span class="n">sections</span><span class="o">.</span><span class="n">flatten</span><span class="p">(),</span>
+            <span class="s2">"Rca"</span><span class="p">:</span> <span class="n">angular</span><span class="o">.</span><span class="n">cutoff</span><span class="p">,</span>
+        <span class="p">}</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span> <span class="o">=</span> <span class="n">EMLEAEVComputer</span><span class="p">(</span>
+            <span class="n">num_species</span><span class="o">=</span><span class="n">aev_computer</span><span class="o">.</span><span class="n">num_species</span><span class="p">,</span>
+            <span class="n">hypers</span><span class="o">=</span><span class="n">hypers</span><span class="p">,</span>
+            <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="p">,</span>
+            <span class="n">dtype</span><span class="o">=</span><span class="n">radial</span><span class="o">.</span><span class="n">shifts</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+            <span class="n">dense</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_dense_aev</span><span class="p">,</span>
+            <span class="n">fused</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_use_fused_ops</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_networks</span> <span class="o">=</span> <span class="n">_StackedANINetworks</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">_neural_networks</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span>
+            <span class="s2">"_elem_idx_map"</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">_species_converter</span><span class="o">.</span><span class="n">conv_tensor</span><span class="o">.</span><span class="n">to</span><span class="p">(</span>
+                <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span>
+            <span class="p">),</span>
+            <span class="n">persistent</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">cutoff</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">switch_width</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        The fraction of the cutoff over which the switching function is</span>
+<span class="sd">        applied.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">switch_width</span>
+
+<div class="viewcode-block" id="ANI2xEMLE.set_cutoff">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.ANI2xEMLE.set_cutoff">[docs]</a>
+    <span class="nd">@_torch</span><span class="o">.</span><span class="n">jit</span><span class="o">.</span><span class="n">unused</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cutoff</span><span class="p">,</span> <span class="n">switch_width</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Set the QM/MM cutoff and, optionally, the width of the switching</span>
+<span class="sd">        function. This should be called before the model is scripted.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+
+<span class="sd">        cutoff: float</span>
+<span class="sd">            The QM/MM cutoff distance in Angstrom, or None for no cutoff.</span>
+
+<span class="sd">        switch_width: float</span>
+<span class="sd">            The fraction of 'cutoff' over which the switching function (if</span>
+<span class="sd">            requested) scales the MM charges smoothly to zero. If None, the</span>
+<span class="sd">            current value is kept.</span>
+<span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">set_cutoff</span><span class="p">(</span><span class="n">cutoff</span><span class="p">,</span> <span class="n">switch_width</span><span class="p">)</span></div>
+
+
 <div class="viewcode-block" id="ANI2xEMLE.to">
 <a class="viewcode-back" href="../../../api/index_models.html#emle.models.ANI2xEMLE.to">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">to</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
@@ -455,6 +716,12 @@
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_capturable</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_networks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_networks</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_elem_idx_map</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_elem_idx_map</span><span class="o">.</span><span class="n">to</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_networks</span><span class="o">.</span><span class="n">_layers</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">weight</span><span class="o">.</span><span class="n">device</span>
+            <span class="p">)</span>
 
         <span class="c1"># Check for a device type in args and update the device attribute.</span>
         <span class="k">for</span> <span class="n">arg</span> <span class="ow">in</span> <span class="n">args</span><span class="p">:</span>
@@ -473,6 +740,10 @@
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_capturable</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_networks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_networks</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_elem_idx_map</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_elem_idx_map</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_device</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
@@ -485,6 +756,10 @@
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_capturable</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_networks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_networks</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_elem_idx_map</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_elem_idx_map</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_device</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cuda"</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
@@ -497,6 +772,8 @@
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">double</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">double</span><span class="p">()</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_capturable</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_create_capturable</span><span class="p">()</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -518,6 +795,9 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">aev_computer</span><span class="o">.</span><span class="n">_aev</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_aev_hook</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">aev_computer</span><span class="o">.</span><span class="n">register_forward_hook</span><span class="p">(</span><span class="n">_aev_hook</span><span class="p">)</span>
 
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_capturable</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_create_capturable</span><span class="p">()</span>
+
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -531,6 +811,8 @@
         <span class="n">xyz_mm</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">cell</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">qm_charge</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
+        <span class="n">preprocess</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">use_switching_function</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Compute the the ANI2x and static and induced EMLE energy components.</span>
@@ -556,6 +838,21 @@
 <span class="sd">        qm_charge: int or torch.Tensor (BATCH,)</span>
 <span class="sd">            The charge on the QM region.</span>
 
+<span class="sd">        preprocess: bool</span>
+<span class="sd">            Whether to pre-process the input coordinates. This makes whole</span>
+<span class="sd">            the QM region, re-images the MM atoms to their minimum image</span>
+<span class="sd">            position with respect to the QM region centre, and applies a hard</span>
+<span class="sd">            distance cutoff, zeroing the charges of MM atoms further than</span>
+<span class="sd">            'cutoff' (set in the constructor) from the nearest QM atom. The</span>
+<span class="sd">            processed coordinates are used by both the in vacuo and EMLE</span>
+<span class="sd">            models. Requires 'cutoff' to have been set when the model was</span>
+<span class="sd">            created.</span>
+
+<span class="sd">        use_switching_function: bool</span>
+<span class="sd">            Whether to scale the MM charges using a smooth switching</span>
+<span class="sd">            function. Requires 'cutoff' to have been set when the model was</span>
+<span class="sd">            created.</span>
+
 <span class="sd">        Returns</span>
 <span class="sd">        -------</span>
 
@@ -569,10 +866,36 @@
             <span class="n">xyz_mm</span> <span class="o">=</span> <span class="n">xyz_mm</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
             <span class="n">charges_mm</span> <span class="o">=</span> <span class="n">charges_mm</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
 
-        <span class="c1"># Get the in vacuo energy.</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuaev</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">aev_computer</span><span class="o">.</span><span class="n">_strategy</span> <span class="o">=</span> <span class="s2">"cuaev"</span> <span class="k">if</span> <span class="n">xyz_qm</span><span class="o">.</span><span class="n">is_cuda</span> <span class="k">else</span> <span class="s2">"pyaev"</span>
-        <span class="n">E_vac</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="p">((</span><span class="n">atomic_numbers</span><span class="p">,</span> <span class="n">xyz_qm</span><span class="p">))</span><span class="o">.</span><span class="n">energies</span>
+        <span class="c1"># Pre-process the coordinates and apply the switching function.</span>
+        <span class="n">xyz_qm</span><span class="p">,</span> <span class="n">xyz_mm</span><span class="p">,</span> <span class="n">charges_mm</span> <span class="o">=</span> <span class="n">_apply_cutoff</span><span class="p">(</span>
+            <span class="n">atomic_numbers</span><span class="p">,</span>
+            <span class="n">charges_mm</span><span class="p">,</span>
+            <span class="n">xyz_qm</span><span class="p">,</span>
+            <span class="n">xyz_mm</span><span class="p">,</span>
+            <span class="n">cell</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_cutoff</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_switch_width</span><span class="p">,</span>
+            <span class="n">preprocess</span><span class="p">,</span>
+            <span class="n">use_switching_function</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">preprocess</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_check_box</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">,</span> <span class="n">xyz_qm</span><span class="p">,</span> <span class="n">cell</span><span class="p">)</span>
+
+        <span class="c1"># Get the in vacuo energy and the AEVs.</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_capturable</span><span class="p">:</span>
+            <span class="n">elem_idxs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_elem_idx_map</span><span class="p">[</span><span class="n">atomic_numbers</span><span class="p">]</span>
+            <span class="n">_check_elements</span><span class="p">(</span><span class="n">elem_idxs</span><span class="p">,</span> <span class="n">atomic_numbers</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>
+            <span class="n">aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">_compute_aev</span><span class="p">(</span><span class="n">elem_idxs</span><span class="p">,</span> <span class="n">xyz_qm</span><span class="p">)</span>
+            <span class="n">E_vac</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_networks</span><span class="p">(</span><span class="n">elem_idxs</span><span class="p">,</span> <span class="n">aev</span><span class="p">)</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">_energy_shifter</span><span class="p">(</span>
+                <span class="n">elem_idxs</span><span class="p">,</span> <span class="kc">False</span>
+            <span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuaev</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">aev_computer</span><span class="o">.</span><span class="n">_strategy</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="s2">"cuaev"</span> <span class="k">if</span> <span class="n">xyz_qm</span><span class="o">.</span><span class="n">is_cuda</span> <span class="k">else</span> <span class="s2">"pyaev"</span>
+                <span class="p">)</span>
+            <span class="n">E_vac</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="p">((</span><span class="n">atomic_numbers</span><span class="p">,</span> <span class="n">xyz_qm</span><span class="p">))</span><span class="o">.</span><span class="n">energies</span>
+            <span class="n">aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">aev_computer</span><span class="o">.</span><span class="n">_aev</span>
 
         <span class="c1"># If there are no point charges, return the in vacuo energy and zeros</span>
         <span class="c1"># for the static and induced terms.</span>
@@ -582,12 +905,18 @@
             <span class="p">)</span>
             <span class="k">return</span> <span class="n">_torch</span><span class="o">.</span><span class="n">stack</span><span class="p">((</span><span class="n">E_vac</span><span class="p">,</span> <span class="n">zero</span><span class="p">,</span> <span class="n">zero</span><span class="p">))</span>
 
-        <span class="c1"># Set the AEVs captured by the forward hook as an attribute of the</span>
-        <span class="c1"># EMLE AEVComputer instance.</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_emle_base</span><span class="o">.</span><span class="n">_emle_aev_computer</span><span class="o">.</span><span class="n">_aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ani2x</span><span class="o">.</span><span class="n">aev_computer</span><span class="o">.</span><span class="n">_aev</span>
+        <span class="c1"># Pass the AEVs to the EMLE AEVComputer instance.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_emle_base</span><span class="o">.</span><span class="n">_emle_aev_computer</span><span class="o">.</span><span class="n">_aev</span> <span class="o">=</span> <span class="n">aev</span>
 
         <span class="c1"># Get the EMLE energy components.</span>
-        <span class="n">E_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">,</span> <span class="n">charges_mm</span><span class="p">,</span> <span class="n">xyz_qm</span><span class="p">,</span> <span class="n">xyz_mm</span><span class="p">,</span> <span class="n">cell</span><span class="p">,</span> <span class="n">qm_charge</span><span class="p">)</span>
+        <span class="n">E_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="p">(</span>
+            <span class="n">atomic_numbers</span><span class="p">,</span>
+            <span class="n">charges_mm</span><span class="p">,</span>
+            <span class="n">xyz_qm</span><span class="p">,</span>
+            <span class="n">xyz_mm</span><span class="p">,</span>
+            <span class="n">cell</span><span class="p">,</span>
+            <span class="n">qm_charge</span><span class="p">,</span>
+        <span class="p">)</span>
 
         <span class="c1"># Return the ANI2x and EMLE energy components.</span>
         <span class="k">return</span> <span class="n">_torch</span><span class="o">.</span><span class="n">stack</span><span class="p">((</span><span class="n">E_vac</span><span class="p">,</span> <span class="n">E_emle</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">E_emle</span><span class="p">[</span><span class="mi">1</span><span class="p">]))</span></div>
@@ -607,7 +936,7 @@
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             

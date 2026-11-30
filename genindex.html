@@ -199,6 +199,9 @@
 <li class="toctree-l1"><a class="reference internal" href="dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -208,6 +211,7 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="api/index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="api/index_models.html">emle.models</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_calculator.html">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_train.html">emle.train</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_backends.html">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_analyzer.html">emle._analyzer</a></li>
@@ -258,16 +262,18 @@
           
 <section class="genindex-section">
   <h1 id="index">Index</h1>
-  <div class="genindex-jumpbox"><a href="#A"><strong>A</strong></a> | <a href="#B"><strong>B</strong></a> | <a href="#C"><strong>C</strong></a> | <a href="#D"><strong>D</strong></a> | <a href="#E"><strong>E</strong></a> | <a href="#F"><strong>F</strong></a> | <a href="#G"><strong>G</strong></a> | <a href="#M"><strong>M</strong></a> | <a href="#O"><strong>O</strong></a> | <a href="#R"><strong>R</strong></a> | <a href="#S"><strong>S</strong></a> | <a href="#T"><strong>T</strong></a> | <a href="#X"><strong>X</strong></a></div>
+  <div class="genindex-jumpbox"><a href="#A"><strong>A</strong></a> | <a href="#B"><strong>B</strong></a> | <a href="#C"><strong>C</strong></a> | <a href="#D"><strong>D</strong></a> | <a href="#E"><strong>E</strong></a> | <a href="#F"><strong>F</strong></a> | <a href="#G"><strong>G</strong></a> | <a href="#M"><strong>M</strong></a> | <a href="#O"><strong>O</strong></a> | <a href="#P"><strong>P</strong></a> | <a href="#R"><strong>R</strong></a> | <a href="#S"><strong>S</strong></a> | <a href="#T"><strong>T</strong></a> | <a href="#X"><strong>X</strong></a></div>
 </section>
 <section id="A" class="genindex-section">
   <h2>A</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
     <td style="width: 33%; vertical-align: top;"><ul>
-        <li><a href="api/index_backends.html#emle._backends.AIMNet2">AIMNet2 (class in emle._backends)</a>
+        <li><a href="api/index_backends.html#emle._backends._ace.ACE">ACE (class in emle._backends._ace)</a>
 </li>
     </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/index_backends.html#emle._backends.AIMNet2">AIMNet2 (class in emle._backends)</a>
+</li>
         <li><a href="api/index_models.html#emle.models.ANI2xEMLE">ANI2xEMLE (class in emle.models)</a>
 </li>
     </ul></td>
@@ -288,9 +294,11 @@
   <h2>C</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
     <td style="width: 33%; vertical-align: top;"><ul>
-        <li><a href="api/index_backends.html#emle._backends._backend.Backend.calculate">calculate() (emle._backends._backend.Backend method)</a>
+        <li><a href="api/index_backends.html#emle._backends._ace.ACE.calculate">calculate() (emle._backends._ace.ACE method)</a>
 
         <ul>
+          <li><a href="api/index_backends.html#emle._backends._backend.Backend.calculate">(emle._backends._backend.Backend method)</a>
+</li>
           <li><a href="api/index_backends.html#emle._backends.AIMNet2.calculate">(emle._backends.AIMNet2 method)</a>
 </li>
           <li><a href="api/index_backends.html#emle._backends.DeePMD.calculate">(emle._backends.DeePMD method)</a>
@@ -308,11 +316,13 @@
         </ul></li>
         <li><a href="api/index_backends.html#emle._backends.ORCA.calculate_sander">calculate_sander() (emle._backends.ORCA method)</a>
 </li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/index_compiler.html#emle._compiler.EMLECompiler.compile">compile() (emle._compiler.EMLECompiler method)</a>
+</li>
         <li><a href="api/index_models.html#emle.models.ANI2xEMLE.cpu">cpu() (emle.models.ANI2xEMLE method)</a>
 
         <ul>
+          <li><a href="api/index_models.html#emle.models.DeePMDEMLE.cpu">(emle.models.DeePMDEMLE method)</a>
+</li>
           <li><a href="api/index_models.html#emle.models.EMLE.cpu">(emle.models.EMLE method)</a>
 </li>
           <li><a href="api/index_models.html#emle.models.EMLEAEVComputer.cpu">(emle.models.EMLEAEVComputer method)</a>
@@ -321,10 +331,16 @@
 </li>
           <li><a href="api/index_models.html#emle.models.MACEEMLE.cpu">(emle.models.MACEEMLE method)</a>
 </li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLEJoint.cpu">(emle.models.MACEEMLEJoint method)</a>
+</li>
         </ul></li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/index_models.html#emle.models.ANI2xEMLE.cuda">cuda() (emle.models.ANI2xEMLE method)</a>
 
         <ul>
+          <li><a href="api/index_models.html#emle.models.DeePMDEMLE.cuda">(emle.models.DeePMDEMLE method)</a>
+</li>
           <li><a href="api/index_models.html#emle.models.EMLE.cuda">(emle.models.EMLE method)</a>
 </li>
           <li><a href="api/index_models.html#emle.models.EMLEAEVComputer.cuda">(emle.models.EMLEAEVComputer method)</a>
@@ -332,6 +348,20 @@
           <li><a href="api/index_models.html#emle.models.EMLEBase.cuda">(emle.models.EMLEBase method)</a>
 </li>
           <li><a href="api/index_models.html#emle.models.MACEEMLE.cuda">(emle.models.MACEEMLE method)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLEJoint.cuda">(emle.models.MACEEMLEJoint method)</a>
+</li>
+        </ul></li>
+        <li><a href="api/index_models.html#emle.models.ANI2xEMLE.cutoff">cutoff (emle.models.ANI2xEMLE property)</a>
+
+        <ul>
+          <li><a href="api/index_models.html#emle.models.DeePMDEMLE.cutoff">(emle.models.DeePMDEMLE property)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.EMLE.cutoff">(emle.models.EMLE property)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLE.cutoff">(emle.models.MACEEMLE property)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLEJoint.cutoff">(emle.models.MACEEMLEJoint property)</a>
 </li>
         </ul></li>
     </ul></td>
@@ -344,9 +374,13 @@
     <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/index_backends.html#emle._backends.DeePMD">DeePMD (class in emle._backends)</a>
 </li>
+        <li><a href="api/index_models.html#emle.models.DeePMDEMLE">DeePMDEMLE (class in emle.models)</a>
+</li>
         <li><a href="api/index_models.html#emle.models.ANI2xEMLE.double">double() (emle.models.ANI2xEMLE method)</a>
 
         <ul>
+          <li><a href="api/index_models.html#emle.models.DeePMDEMLE.double">(emle.models.DeePMDEMLE method)</a>
+</li>
           <li><a href="api/index_models.html#emle.models.EMLE.double">(emle.models.EMLE method)</a>
 </li>
           <li><a href="api/index_models.html#emle.models.EMLEAEVComputer.double">(emle.models.EMLEAEVComputer method)</a>
@@ -354,6 +388,8 @@
           <li><a href="api/index_models.html#emle.models.EMLEBase.double">(emle.models.EMLEBase method)</a>
 </li>
           <li><a href="api/index_models.html#emle.models.MACEEMLE.double">(emle.models.MACEEMLE method)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLEJoint.double">(emle.models.MACEEMLEJoint method)</a>
 </li>
         </ul></li>
     </ul></td>
@@ -376,6 +412,8 @@
 </li>
         <li><a href="api/index_calculator.html#emle.calculator.EMLECalculator">EMLECalculator (class in emle.calculator)</a>
 </li>
+        <li><a href="api/index_compiler.html#emle._compiler.EMLECompiler">EMLECompiler (class in emle._compiler)</a>
+</li>
         <li><a href="api/index_train.html#emle.train.EMLETrainer">EMLETrainer (class in emle.train)</a>
 </li>
     </ul></td>
@@ -389,6 +427,8 @@
         <li><a href="api/index_models.html#emle.models.ANI2xEMLE.float">float() (emle.models.ANI2xEMLE method)</a>
 
         <ul>
+          <li><a href="api/index_models.html#emle.models.DeePMDEMLE.float">(emle.models.DeePMDEMLE method)</a>
+</li>
           <li><a href="api/index_models.html#emle.models.EMLE.float">(emle.models.EMLE method)</a>
 </li>
           <li><a href="api/index_models.html#emle.models.EMLEAEVComputer.float">(emle.models.EMLEAEVComputer method)</a>
@@ -397,12 +437,16 @@
 </li>
           <li><a href="api/index_models.html#emle.models.MACEEMLE.float">(emle.models.MACEEMLE method)</a>
 </li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLEJoint.float">(emle.models.MACEEMLEJoint method)</a>
+</li>
         </ul></li>
     </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/index_models.html#emle.models.ANI2xEMLE.forward">forward() (emle.models.ANI2xEMLE method)</a>
 
         <ul>
+          <li><a href="api/index_models.html#emle.models.DeePMDEMLE.forward">(emle.models.DeePMDEMLE method)</a>
+</li>
           <li><a href="api/index_models.html#emle.models.EMLE.forward">(emle.models.EMLE method)</a>
 </li>
           <li><a href="api/index_models.html#emle.models.EMLEAEVComputer.forward">(emle.models.EMLEAEVComputer method)</a>
@@ -410,6 +454,8 @@
           <li><a href="api/index_models.html#emle.models.EMLEBase.forward">(emle.models.EMLEBase method)</a>
 </li>
           <li><a href="api/index_models.html#emle.models.MACEEMLE.forward">(emle.models.MACEEMLE method)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLEJoint.forward">(emle.models.MACEEMLEJoint method)</a>
 </li>
         </ul></li>
     </ul></td>
@@ -441,6 +487,10 @@
         <li><a href="api/index_models.html#emle.models.MACEEMLE">MACEEMLE (class in emle.models)</a>
 </li>
     </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/index_models.html#emle.models.MACEEMLEJoint">MACEEMLEJoint (class in emle.models)</a>
+</li>
+    </ul></td>
   </tr></table>
 </section>
 
@@ -460,9 +510,23 @@
   </tr></table>
 </section>
 
+<section id="P" class="genindex-section">
+  <h2>P</h2>
+  <table style="width: 100%" class="indextable genindextable"><tr>
+    <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/index_models.html#emle.models.preprocess">preprocess() (in module emle.models)</a>
+</li>
+    </ul></td>
+  </tr></table>
+</section>
+
 <section id="R" class="genindex-section">
   <h2>R</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
+    <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/index_models.html#emle.models.MACEEMLEJoint.reset_emle">reset_emle() (emle.models.MACEEMLEJoint method)</a>
+</li>
+    </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/index_calculator.html#emle.calculator.EMLECalculator.run">run() (emle.calculator.EMLECalculator method)</a>
 </li>
@@ -476,6 +540,18 @@
     <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/index_backends.html#emle._backends.Sander">Sander (class in emle._backends)</a>
 </li>
+        <li><a href="api/index_models.html#emle.models.ANI2xEMLE.set_cutoff">set_cutoff() (emle.models.ANI2xEMLE method)</a>
+
+        <ul>
+          <li><a href="api/index_models.html#emle.models.DeePMDEMLE.set_cutoff">(emle.models.DeePMDEMLE method)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.EMLE.set_cutoff">(emle.models.EMLE method)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLE.set_cutoff">(emle.models.MACEEMLE method)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLEJoint.set_cutoff">(emle.models.MACEEMLEJoint method)</a>
+</li>
+        </ul></li>
         <li><a href="api/index_calculator.html#emle.calculator.EMLECalculator.set_electronic_state">set_electronic_state() (emle.calculator.EMLECalculator method)</a>
 </li>
     </ul></td>
@@ -484,6 +560,18 @@
 </li>
         <li><a href="api/index_backends.html#emle._backends.SQM">SQM (class in emle._backends)</a>
 </li>
+        <li><a href="api/index_models.html#emle.models.ANI2xEMLE.switch_width">switch_width (emle.models.ANI2xEMLE property)</a>
+
+        <ul>
+          <li><a href="api/index_models.html#emle.models.DeePMDEMLE.switch_width">(emle.models.DeePMDEMLE property)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.EMLE.switch_width">(emle.models.EMLE property)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLE.switch_width">(emle.models.MACEEMLE property)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLEJoint.switch_width">(emle.models.MACEEMLEJoint property)</a>
+</li>
+        </ul></li>
     </ul></td>
   </tr></table>
 </section>
@@ -495,6 +583,8 @@
         <li><a href="api/index_models.html#emle.models.ANI2xEMLE.to">to() (emle.models.ANI2xEMLE method)</a>
 
         <ul>
+          <li><a href="api/index_models.html#emle.models.DeePMDEMLE.to">(emle.models.DeePMDEMLE method)</a>
+</li>
           <li><a href="api/index_models.html#emle.models.EMLE.to">(emle.models.EMLE method)</a>
 </li>
           <li><a href="api/index_models.html#emle.models.EMLEAEVComputer.to">(emle.models.EMLEAEVComputer method)</a>
@@ -502,6 +592,8 @@
           <li><a href="api/index_models.html#emle.models.EMLEBase.to">(emle.models.EMLEBase method)</a>
 </li>
           <li><a href="api/index_models.html#emle.models.MACEEMLE.to">(emle.models.MACEEMLE method)</a>
+</li>
+          <li><a href="api/index_models.html#emle.models.MACEEMLEJoint.to">(emle.models.MACEEMLEJoint method)</a>
 </li>
         </ul></li>
     </ul></td>
@@ -536,7 +628,7 @@
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             

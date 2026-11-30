@@ -200,6 +200,9 @@
 <li class="toctree-l1"><a class="reference internal" href="../../../dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="../../../analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -209,6 +212,7 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../api/index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_models.html">emle.models</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_calculator.html">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api/index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_train.html">emle.train</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_backends.html">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_analyzer.html">emle._analyzer</a></li>
@@ -623,44 +627,65 @@
 <span class="sd">            The atomic environment vectors.</span>
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_is_external</span><span class="p">:</span>
-            <span class="n">zid_aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_zid_map</span><span class="p">[</span><span class="n">zid</span><span class="p">]</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuaev</span><span class="p">:</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">_strategy</span> <span class="o">=</span> <span class="s2">"cuaev"</span> <span class="k">if</span> <span class="n">xyz</span><span class="o">.</span><span class="n">is_cuda</span> <span class="k">else</span> <span class="s2">"pyaev"</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused</span><span class="p">:</span>
-                <span class="k">if</span> <span class="n">xyz</span><span class="o">.</span><span class="n">is_cuda</span><span class="p">:</span>
-                    <span class="n">p</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_params</span>
-                    <span class="n">aev</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">ops</span><span class="o">.</span><span class="n">emle</span><span class="o">.</span><span class="n">aev</span><span class="p">(</span>
-                        <span class="n">zid_aev</span><span class="p">,</span> <span class="n">xyz</span><span class="p">,</span> <span class="n">p</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">4</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">5</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">6</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">7</span><span class="p">]</span>
-                    <span class="p">)</span>
-                <span class="k">else</span><span class="p">:</span>
-                    <span class="n">aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="p">(</span><span class="n">zid_aev</span><span class="p">,</span> <span class="n">xyz</span><span class="p">)</span>
-            <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dense</span><span class="p">:</span>
-                <span class="n">radial</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">radial</span>
-                <span class="n">angular</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">angular</span>
-                <span class="n">aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dense_aev</span><span class="p">(</span>
-                    <span class="n">zid_aev</span><span class="p">,</span>
-                    <span class="n">xyz</span><span class="p">,</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">num_species</span><span class="p">,</span>
-                    <span class="n">radial</span><span class="o">.</span><span class="n">eta</span><span class="p">,</span>
-                    <span class="n">radial</span><span class="o">.</span><span class="n">shifts</span><span class="p">,</span>
-                    <span class="n">radial</span><span class="o">.</span><span class="n">cutoff</span><span class="p">,</span>
-                    <span class="n">angular</span><span class="o">.</span><span class="n">eta</span><span class="p">,</span>
-                    <span class="n">angular</span><span class="o">.</span><span class="n">zeta</span><span class="p">,</span>
-                    <span class="n">angular</span><span class="o">.</span><span class="n">shifts</span><span class="p">,</span>
-                    <span class="n">angular</span><span class="o">.</span><span class="n">sections</span><span class="p">,</span>
-                    <span class="n">angular</span><span class="o">.</span><span class="n">cutoff</span><span class="p">,</span>
-                <span class="p">)</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="n">aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="p">(</span><span class="n">zid_aev</span><span class="p">,</span> <span class="n">xyz</span><span class="p">)</span>
+            <span class="n">aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compute_aev</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_zid_map</span><span class="p">[</span><span class="n">zid</span><span class="p">],</span> <span class="n">xyz</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev</span>
 
+        <span class="c1"># Padding atoms have zero AEVs, so divide them by one to keep gradients finite.</span>
+        <span class="n">real</span> <span class="o">=</span> <span class="n">zid</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span> <span class="o">&gt;</span> <span class="o">-</span><span class="mi">1</span>
         <span class="n">norm</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">aev</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">keepdim</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">norm</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">real</span><span class="p">,</span> <span class="n">norm</span><span class="p">,</span> <span class="n">_torch</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span><span class="n">norm</span><span class="p">))</span>
 
-        <span class="n">aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_apply_mask</span><span class="p">(</span><span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">zid</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span> <span class="o">&gt;</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">aev</span> <span class="o">/</span> <span class="n">norm</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span>
+        <span class="n">aev</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_apply_mask</span><span class="p">(</span><span class="n">_torch</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">real</span><span class="p">,</span> <span class="n">aev</span> <span class="o">/</span> <span class="n">norm</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">))</span>
 
         <span class="k">return</span> <span class="n">aev</span></div>
 
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_compute_aev</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">zid_aev</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">xyz</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Compute the raw, unnormalised and unmasked, AEVs.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+
+<span class="sd">        zid_aev: torch.Tensor (N_BATCH, MAX_N_ATOMS)</span>
+<span class="sd">            The AEV species indices (-1 for padding).</span>
+
+<span class="sd">        xyz: torch.Tensor (N_BATCH, MAX_N_ATOMS, 3)</span>
+<span class="sd">            The atomic coordinates.</span>
+
+<span class="sd">        Returns</span>
+<span class="sd">        -------</span>
+
+<span class="sd">        aevs: torch.Tensor (N_BATCH, MAX_N_ATOMS, N_AEV_COMPONENTS)</span>
+<span class="sd">            The atomic environment vectors.</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cuaev</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">_strategy</span> <span class="o">=</span> <span class="s2">"cuaev"</span> <span class="k">if</span> <span class="n">xyz</span><span class="o">.</span><span class="n">is_cuda</span> <span class="k">else</span> <span class="s2">"pyaev"</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">xyz</span><span class="o">.</span><span class="n">is_cuda</span><span class="p">:</span>
+                <span class="n">p</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fused_params</span>
+                <span class="k">return</span> <span class="n">_torch</span><span class="o">.</span><span class="n">ops</span><span class="o">.</span><span class="n">emle</span><span class="o">.</span><span class="n">aev</span><span class="p">(</span>
+                    <span class="n">zid_aev</span><span class="p">,</span> <span class="n">xyz</span><span class="p">,</span> <span class="n">p</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">4</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">5</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">6</span><span class="p">],</span> <span class="n">p</span><span class="p">[</span><span class="mi">7</span><span class="p">]</span>
+                <span class="p">)</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="p">(</span><span class="n">zid_aev</span><span class="p">,</span> <span class="n">xyz</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dense</span><span class="p">:</span>
+            <span class="n">radial</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">radial</span>
+            <span class="n">angular</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">angular</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dense_aev</span><span class="p">(</span>
+                <span class="n">zid_aev</span><span class="p">,</span>
+                <span class="n">xyz</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="o">.</span><span class="n">num_species</span><span class="p">,</span>
+                <span class="n">radial</span><span class="o">.</span><span class="n">eta</span><span class="p">,</span>
+                <span class="n">radial</span><span class="o">.</span><span class="n">shifts</span><span class="p">,</span>
+                <span class="n">radial</span><span class="o">.</span><span class="n">cutoff</span><span class="p">,</span>
+                <span class="n">angular</span><span class="o">.</span><span class="n">eta</span><span class="p">,</span>
+                <span class="n">angular</span><span class="o">.</span><span class="n">zeta</span><span class="p">,</span>
+                <span class="n">angular</span><span class="o">.</span><span class="n">shifts</span><span class="p">,</span>
+                <span class="n">angular</span><span class="o">.</span><span class="n">sections</span><span class="p">,</span>
+                <span class="n">angular</span><span class="o">.</span><span class="n">cutoff</span><span class="p">,</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aev_computer</span><span class="p">(</span><span class="n">zid_aev</span><span class="p">,</span> <span class="n">xyz</span><span class="p">)</span>
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_dense_aev</span><span class="p">(</span>
@@ -908,7 +933,7 @@
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             

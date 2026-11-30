@@ -57,6 +57,14 @@ Dynamics
 
    dynamics
 
+Models
+======
+
+.. toctree::
+   :maxdepth: 2
+
+   models
+
 Error Analysis
 ==============
 

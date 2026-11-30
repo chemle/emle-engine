@@ -200,6 +200,9 @@
 <li class="toctree-l1"><a class="reference internal" href="../../../dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="../../../analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -209,6 +212,7 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../api/index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_models.html">emle.models</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_calculator.html">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api/index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_train.html">emle.train</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_backends.html">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_analyzer.html">emle._analyzer</a></li>
@@ -271,10 +275,10 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">_os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">_torch</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">List</span><span class="p">,</span> <span class="n">Dict</span><span class="p">,</span> <span class="n">Optional</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dict</span><span class="p">,</span> <span class="n">List</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Tuple</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">._emle</span><span class="w"> </span><span class="kn">import</span> <span class="n">EMLE</span> <span class="k">as</span> <span class="n">_EMLE</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">_get_neighbor_pairs</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">_apply_cutoff</span><span class="p">,</span> <span class="n">_check_elements</span><span class="p">,</span> <span class="n">_get_neighbor_pairs</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
 
@@ -345,6 +349,83 @@
     <span class="n">model</span><span class="o">.</span><span class="n">_mace</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">_mace_models</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_get_all_pairs</span><span class="p">(</span>
+    <span class="n">num_atoms</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">dtype</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">device</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Get the edge indices and zero shifts for all pairs of atoms.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+
+<span class="sd">    num_atoms: int</span>
+<span class="sd">        The number of atoms.</span>
+
+<span class="sd">    dtype: torch.dtype</span>
+<span class="sd">        The data type of the shifts.</span>
+
+<span class="sd">    device: torch.device</span>
+<span class="sd">        The device of the tensors.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+
+<span class="sd">    edge_index: torch.Tensor (2, N_EDGES)</span>
+<span class="sd">        The edge indices.</span>
+
+<span class="sd">    shifts: torch.Tensor (N_EDGES, 3)</span>
+<span class="sd">        The edge shifts.</span>
+<span class="sd">    """</span>
+    <span class="n">pairs</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">triu_indices</span><span class="p">(</span><span class="n">num_atoms</span><span class="p">,</span> <span class="n">num_atoms</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">i</span> <span class="o">=</span> <span class="n">pairs</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="n">j</span> <span class="o">=</span> <span class="n">pairs</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+    <span class="n">edge_index</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">stack</span><span class="p">((</span><span class="n">_torch</span><span class="o">.</span><span class="n">cat</span><span class="p">((</span><span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">)),</span> <span class="n">_torch</span><span class="o">.</span><span class="n">cat</span><span class="p">((</span><span class="n">j</span><span class="p">,</span> <span class="n">i</span><span class="p">))))</span>
+    <span class="n">shifts</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">edge_index</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="mi">3</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">edge_index</span><span class="p">,</span> <span class="n">shifts</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_get_node_attrs</span><span class="p">(</span>
+    <span class="n">atomic_numbers</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">z_to_index</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
+    <span class="n">num_elements</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">dtype</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+    <span class="n">capturable</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Get the one-hot node attributes for the MACE model, on the device.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+
+<span class="sd">    atomic_numbers: torch.Tensor (N_ATOMS,)</span>
+<span class="sd">        Atomic numbers of the QM atoms.</span>
+
+<span class="sd">    z_to_index: torch.Tensor (119,)</span>
+<span class="sd">        The index of each element in the MACE model, -1 if unsupported.</span>
+
+<span class="sd">    num_elements: int</span>
+<span class="sd">        The number of elements in the MACE model.</span>
+
+<span class="sd">    dtype: torch.dtype</span>
+<span class="sd">        The data type of the node attributes.</span>
+
+<span class="sd">    capturable: bool</span>
+<span class="sd">        Whether the model can be captured in a CUDA graph, in which case the</span>
+<span class="sd">        check for unsupported elements is skipped where it needs a host sync.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+
+<span class="sd">    node_attrs: torch.Tensor (N_ATOMS, N_ELEMENTS)</span>
+<span class="sd">        The node attributes.</span>
+<span class="sd">    """</span>
+    <span class="n">index</span> <span class="o">=</span> <span class="n">z_to_index</span><span class="p">[</span><span class="n">atomic_numbers</span><span class="p">]</span>
+    <span class="n">_check_elements</span><span class="p">(</span><span class="n">index</span><span class="p">,</span> <span class="n">atomic_numbers</span><span class="p">,</span> <span class="n">capturable</span><span class="p">)</span>
+
+    <span class="n">elements</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">num_elements</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">index</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+    <span class="k">return</span> <span class="p">(</span><span class="n">index</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span> <span class="o">==</span> <span class="n">elements</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="p">)</span>
+
+
 <div class="viewcode-block" id="MACEEMLE">
 <a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLE">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">MACEEMLE</span><span class="p">(</span><span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
@@ -360,6 +441,9 @@
     <span class="c1"># the required _is_emle attribute.</span>
     <span class="n">_is_emle</span> <span class="o">=</span> <span class="kc">True</span>
 
+    <span class="c1"># The properties are only available before the model is scripted.</span>
+    <span class="n">__jit_unused_properties__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"cutoff"</span><span class="p">,</span> <span class="s2">"switch_width"</span><span class="p">]</span>
+
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">emle_model</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
@@ -368,6 +452,11 @@
         <span class="n">mm_charges</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
         <span class="n">qm_charge</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
         <span class="n">mace_model</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+        <span class="n">cutoff</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+        <span class="n">switch_width</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span>
+        <span class="n">dense_graph</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">dense_aev</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">use_fused_ops</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
         <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
         <span class="n">dtype</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="p">):</span>
@@ -418,6 +507,35 @@
 <span class="sd">            If more than one model is provided, only the energy from the first model will be returned</span>
 <span class="sd">            in the forward pass, but the energy and forces from all models will be stored.</span>
 
+<span class="sd">        cutoff: float</span>
+<span class="sd">            The QM/MM cutoff distance in Angstrom. This is only used when</span>
+<span class="sd">            'preprocess' or 'use_switching_function' is requested when</span>
+<span class="sd">            calling the forward method, in which case it is required. MM</span>
+<span class="sd">            atoms further than this distance from the nearest QM atom will</span>
+<span class="sd">            not contribute to the embedding.</span>
+
+<span class="sd">        switch_width: float</span>
+<span class="sd">            The fraction of 'cutoff' over which the switching function (if</span>
+<span class="sd">            requested) scales the MM charges smoothly to zero, i.e. the</span>
+<span class="sd">            switching region is [(1 - switch_width) * cutoff, cutoff].</span>
+
+<span class="sd">        dense_graph: bool</span>
+<span class="sd">            Whether to pass all pairs of QM atoms to the MACE model, rather</span>
+<span class="sd">            than only those within its cutoff. This gives the same results,</span>
+<span class="sd">            since MACE zeroes the contributions of pairs beyond its cutoff,</span>
+<span class="sd">            and allows the model to be captured in a CUDA graph. Query by</span>
+<span class="sd">            committee, i.e. passing more than one MACE model, isn't supported</span>
+<span class="sd">            in a CUDA graph.</span>
+
+<span class="sd">        dense_aev: bool</span>
+<span class="sd">            Whether to compute the AEVs with a dense implementation (all atom</span>
+<span class="sd">            pairs and triples), which allows the model to be captured in a</span>
+<span class="sd">            CUDA graph. See :class:`emle.models.EMLE` for the limitations.</span>
+
+<span class="sd">        use_fused_ops: bool</span>
+<span class="sd">            Whether to use the fused C++/CUDA operators (see emle._ops) for the</span>
+<span class="sd">            EMLE model. See :class:`emle.models.EMLE` for the requirements.</span>
+
 <span class="sd">        device: torch.device</span>
 <span class="sd">            The device on which to run the model.</span>
 
@@ -445,12 +563,12 @@
             <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">dtype</span><span class="p">,</span> <span class="n">_torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">):</span>
                 <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'dtype' must be of type 'torch.dtype'"</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">get_default_dtype</span><span class="p">()</span>
+            <span class="n">dtype</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">get_default_dtype</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span> <span class="o">=</span> <span class="n">dtype</span>
 
-        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span>
-            <span class="s2">"_atomic_numbers"</span><span class="p">,</span>
-            <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
-        <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">dense_graph</span><span class="p">,</span> <span class="nb">bool</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'dense_graph' must be of type 'bool'"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_dense_graph</span> <span class="o">=</span> <span class="n">dense_graph</span>
 
         <span class="c1"># Create an instance of the EMLE model.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="n">_EMLE</span><span class="p">(</span>
@@ -459,6 +577,10 @@
             <span class="n">alpha_mode</span><span class="o">=</span><span class="n">alpha_mode</span><span class="p">,</span>
             <span class="n">mm_charges</span><span class="o">=</span><span class="n">mm_charges</span><span class="p">,</span>
             <span class="n">qm_charge</span><span class="o">=</span><span class="n">qm_charge</span><span class="p">,</span>
+            <span class="n">cutoff</span><span class="o">=</span><span class="n">cutoff</span><span class="p">,</span>
+            <span class="n">switch_width</span><span class="o">=</span><span class="n">switch_width</span><span class="p">,</span>
+            <span class="n">dense_aev</span><span class="o">=</span><span class="n">dense_aev</span><span class="p">,</span>
+            <span class="n">use_fused_ops</span><span class="o">=</span><span class="n">use_fused_ops</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">,</span>
             <span class="n">create_aev_calculator</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
@@ -535,14 +657,12 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_z_table</span> <span class="o">=</span> <span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">z</span><span class="o">.</span><span class="n">item</span><span class="p">())</span> <span class="k">for</span> <span class="n">z</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="o">.</span><span class="n">atomic_numbers</span><span class="p">]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_r_max</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="o">.</span><span class="n">r_max</span><span class="o">.</span><span class="n">item</span><span class="p">()</span>
 
-        <span class="c1"># Initialise the node attributes.</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span><span class="s2">"_node_attrs"</span><span class="p">,</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([],</span> <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">))</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span>
-            <span class="s2">"_ptr"</span><span class="p">,</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span>
-            <span class="s2">"_batch"</span><span class="p">,</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-        <span class="p">)</span>
+        <span class="c1"># Map atomic numbers to their index in the z_table.</span>
+        <span class="n">z_to_index</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="mi">119</span><span class="p">,),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">index</span><span class="p">,</span> <span class="n">z</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_z_table</span><span class="p">):</span>
+            <span class="n">z_to_index</span><span class="p">[</span><span class="n">z</span><span class="p">]</span> <span class="o">=</span> <span class="n">index</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span><span class="s2">"_z_to_index"</span><span class="p">,</span> <span class="n">z_to_index</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_num_elements</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_z_table</span><span class="p">)</span>
 
         <span class="c1"># No PBCs for now.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span>
@@ -607,80 +727,48 @@
 
         <span class="k">return</span> <span class="n">source_model</span>
 
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_to_one_hot</span><span class="p">(</span><span class="n">indices</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">num_classes</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Convert a tensor of indices to one-hot encoding.</span>
-
-<span class="sd">        Parameters</span>
-<span class="sd">        ----------</span>
-
-<span class="sd">        indices: torch.Tensor</span>
-<span class="sd">            Tensor of indices.</span>
-
-<span class="sd">        num_classes: int</span>
-<span class="sd">            Number of classes of atomic numbers.</span>
-
-<span class="sd">        Returns</span>
-<span class="sd">        -------</span>
-
-<span class="sd">        oh: torch.Tensor</span>
-<span class="sd">            One-hot encoding of the indices.</span>
-<span class="sd">        """</span>
-        <span class="n">shape</span> <span class="o">=</span> <span class="n">indices</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="p">(</span><span class="n">num_classes</span><span class="p">,)</span>
-        <span class="n">oh</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">indices</span><span class="o">.</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">shape</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">oh</span><span class="o">.</span><span class="n">scatter_</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="n">indices</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_atomic_numbers_to_indices</span><span class="p">(</span>
-        <span class="n">atomic_numbers</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">z_table</span><span class="p">:</span> <span class="n">List</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Get the indices of the atomic numbers in the z_table.</span>
-
-<span class="sd">        Parameters</span>
-<span class="sd">        ----------</span>
-
-<span class="sd">        atomic_numbers: torch.Tensor (N_ATOMS,)</span>
-<span class="sd">            Atomic numbers of QM atoms.</span>
-
-<span class="sd">        z_table: List[int]</span>
-<span class="sd">            List of atomic numbers in the MACE model.</span>
-
-<span class="sd">        Returns</span>
-<span class="sd">        -------</span>
-
-<span class="sd">        indices: torch.Tensor (N_ATOMS, 1)</span>
-<span class="sd">            Indices of the atomic numbers in the z_table.</span>
-<span class="sd">        """</span>
-        <span class="k">return</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">z_table</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="n">z</span><span class="p">)</span> <span class="k">for</span> <span class="n">z</span> <span class="ow">in</span> <span class="n">atomic_numbers</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span>
-        <span class="p">)</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_get_node_attrs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">atomic_numbers</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Internal method to get the node attributes for the MACE model.</span>
-
-<span class="sd">        Parameters</span>
-<span class="sd">        ----------</span>
-
-<span class="sd">        atomic_numbers: torch.Tensor (N_ATOMS,)</span>
-<span class="sd">            Atomic numbers of QM atoms.</span>
-
-<span class="sd">        Returns</span>
-<span class="sd">        -------</span>
-
-<span class="sd">        node_attrs: torch.Tensor (N_ATOMS, N_FEATURES)</span>
-<span class="sd">            Node attributes for the MACE model.</span>
-<span class="sd">        """</span>
-        <span class="n">ids</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers_to_indices</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">,</span> <span class="n">z_table</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_z_table</span><span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_to_one_hot</span><span class="p">(</span><span class="n">ids</span><span class="p">,</span> <span class="n">num_classes</span><span class="o">=</span><span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_z_table</span><span class="p">))</span>
-
     <span class="k">def</span><span class="w"> </span><span class="nf">__getstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">_get_mace_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">):</span>
         <span class="n">_set_mace_state</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">cutoff</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">switch_width</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        The fraction of the cutoff over which the switching function is</span>
+<span class="sd">        applied.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">switch_width</span>
+
+<div class="viewcode-block" id="MACEEMLE.set_cutoff">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLE.set_cutoff">[docs]</a>
+    <span class="nd">@_torch</span><span class="o">.</span><span class="n">jit</span><span class="o">.</span><span class="n">unused</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cutoff</span><span class="p">,</span> <span class="n">switch_width</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Set the QM/MM cutoff and, optionally, the width of the switching</span>
+<span class="sd">        function. This should be called before the model is scripted.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+
+<span class="sd">        cutoff: float</span>
+<span class="sd">            The QM/MM cutoff distance in Angstrom, or None for no cutoff.</span>
+
+<span class="sd">        switch_width: float</span>
+<span class="sd">            The fraction of 'cutoff' over which the switching function (if</span>
+<span class="sd">            requested) scales the MM charges smoothly to zero. If None, the</span>
+<span class="sd">            current value is kept.</span>
+<span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">set_cutoff</span><span class="p">(</span><span class="n">cutoff</span><span class="p">,</span> <span class="n">switch_width</span><span class="p">)</span></div>
+
 
 <div class="viewcode-block" id="MACEEMLE.to">
 <a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLE.to">[docs]</a>
@@ -690,6 +778,9 @@
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="n">device</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">_C</span><span class="o">.</span><span class="n">_nn</span><span class="o">.</span><span class="n">_parse_to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">device</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span>
             <span class="p">[</span><span class="n">model</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span> <span class="k">for</span> <span class="n">model</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span><span class="p">]</span>
         <span class="p">)</span>
@@ -704,8 +795,7 @@
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span>
             <span class="p">[</span><span class="n">model</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span> <span class="k">for</span> <span class="n">model</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span><span class="p">]</span>
         <span class="p">)</span>
@@ -720,8 +810,7 @@
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span>
             <span class="p">[</span><span class="n">model</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span> <span class="k">for</span> <span class="n">model</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span><span class="p">]</span>
         <span class="p">)</span>
@@ -766,6 +855,8 @@
         <span class="n">xyz_mm</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">cell</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">qm_charge</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
+        <span class="n">preprocess</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">use_switching_function</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Compute the the MACE and static and induced EMLE energy components.</span>
@@ -791,6 +882,21 @@
 <span class="sd">        qm_charge: int</span>
 <span class="sd">            The charge on the QM region.</span>
 
+<span class="sd">        preprocess: bool</span>
+<span class="sd">            Whether to pre-process the input coordinates. This makes whole</span>
+<span class="sd">            the QM region, re-images the MM atoms to their minimum image</span>
+<span class="sd">            position with respect to the QM region centre, and applies a hard</span>
+<span class="sd">            distance cutoff, zeroing the charges of MM atoms further than</span>
+<span class="sd">            'cutoff' (set in the constructor) from the nearest QM atom. The</span>
+<span class="sd">            processed coordinates are used by both the in vacuo and EMLE</span>
+<span class="sd">            models. Requires 'cutoff' to have been set when the model was</span>
+<span class="sd">            created.</span>
+
+<span class="sd">        use_switching_function: bool</span>
+<span class="sd">            Whether to scale the MM charges using a smooth switching</span>
+<span class="sd">            function. Requires 'cutoff' to have been set when the model was</span>
+<span class="sd">            created.</span>
+
 <span class="sd">        Returns</span>
 <span class="sd">        -------</span>
 
@@ -811,6 +917,21 @@
             <span class="n">charges_mm</span> <span class="o">=</span> <span class="n">charges_mm</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">cell</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">cell</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
                 <span class="n">cell</span> <span class="o">=</span> <span class="n">cell</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+
+        <span class="c1"># Pre-process the coordinates and apply the switching function.</span>
+        <span class="n">xyz_qm</span><span class="p">,</span> <span class="n">xyz_mm</span><span class="p">,</span> <span class="n">charges_mm</span> <span class="o">=</span> <span class="n">_apply_cutoff</span><span class="p">(</span>
+            <span class="n">atomic_numbers</span><span class="p">,</span>
+            <span class="n">charges_mm</span><span class="p">,</span>
+            <span class="n">xyz_qm</span><span class="p">,</span>
+            <span class="n">xyz_mm</span><span class="p">,</span>
+            <span class="n">cell</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_cutoff</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_switch_width</span><span class="p">,</span>
+            <span class="n">preprocess</span><span class="p">,</span>
+            <span class="n">use_switching_function</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">preprocess</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_check_box</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">,</span> <span class="n">xyz_qm</span><span class="p">,</span> <span class="n">cell</span><span class="p">)</span>
 
         <span class="c1"># Store the number of batches.</span>
         <span class="n">num_batches</span> <span class="o">=</span> <span class="n">atomic_numbers</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
@@ -840,44 +961,47 @@
             <span class="n">num_batches</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
         <span class="p">)</span>
 
+        <span class="c1"># The graph inputs for a single configuration, created on the device.</span>
+        <span class="n">num_atoms</span> <span class="o">=</span> <span class="n">atomic_numbers</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+        <span class="n">ptr</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span> <span class="o">*</span> <span class="n">num_atoms</span>
+        <span class="n">batch</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">num_atoms</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+
         <span class="c1"># Loop over the batches.</span>
         <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_batches</span><span class="p">):</span>
             <span class="c1"># Get the edge index and shifts for this configuration.</span>
-            <span class="n">edge_index</span><span class="p">,</span> <span class="n">shifts</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_get_neighbor_pairs</span><span class="p">(</span>
-                <span class="n">xyz_qm</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="kc">None</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_r_max</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span> <span class="n">device</span>
-            <span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dense_graph</span><span class="p">:</span>
+                <span class="n">edge_index</span><span class="p">,</span> <span class="n">shifts</span> <span class="o">=</span> <span class="n">_get_all_pairs</span><span class="p">(</span><span class="n">num_atoms</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">edge_index</span><span class="p">,</span> <span class="n">shifts</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_get_neighbor_pairs</span><span class="p">(</span>
+                    <span class="n">xyz_qm</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="kc">None</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_r_max</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span> <span class="n">device</span>
+                <span class="p">)</span>
 
             <span class="c1"># Get the cell for this configuration.</span>
+            <span class="n">cell_i</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
             <span class="k">if</span> <span class="n">cell</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">cell</span> <span class="o">=</span> <span class="n">cell</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+                <span class="n">cell_i</span> <span class="o">=</span> <span class="n">cell</span> <span class="k">if</span> <span class="n">cell</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">2</span> <span class="k">else</span> <span class="n">cell</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+                <span class="n">cell_i</span> <span class="o">=</span> <span class="n">cell_i</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
 
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">_torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="p">):</span>
-                <span class="c1"># Update the node attributes if the atomic numbers have changed.</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_node_attrs</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">_get_node_attrs</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">[</span><span class="n">i</span><span class="p">])</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-                <span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_ptr</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-                    <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_node_attrs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]],</span>
-                    <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span><span class="p">,</span>
-                    <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-                <span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_batch</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">_node_attrs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span>
-                <span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span> <span class="o">=</span> <span class="n">atomic_numbers</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+            <span class="n">node_attrs</span> <span class="o">=</span> <span class="n">_get_node_attrs</span><span class="p">(</span>
+                <span class="n">atomic_numbers</span><span class="p">[</span><span class="n">i</span><span class="p">],</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_num_elements</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_dense_graph</span><span class="p">,</span>
+            <span class="p">)</span>
 
             <span class="n">positions</span> <span class="o">=</span> <span class="n">xyz_qm</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">)</span>
 
             <span class="c1"># Create the input dictionary</span>
             <span class="n">input_dict</span> <span class="o">=</span> <span class="p">{</span>
-                <span class="s2">"ptr"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ptr</span><span class="p">,</span>
-                <span class="s2">"node_attrs"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_node_attrs</span><span class="p">,</span>
-                <span class="s2">"batch"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_batch</span><span class="p">,</span>
+                <span class="s2">"ptr"</span><span class="p">:</span> <span class="n">ptr</span><span class="p">,</span>
+                <span class="s2">"node_attrs"</span><span class="p">:</span> <span class="n">node_attrs</span><span class="p">,</span>
+                <span class="s2">"batch"</span><span class="p">:</span> <span class="n">batch</span><span class="p">,</span>
                 <span class="s2">"pbc"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pbc</span><span class="p">,</span>
                 <span class="s2">"positions"</span><span class="p">:</span> <span class="n">positions</span><span class="p">,</span>
                 <span class="s2">"edge_index"</span><span class="p">:</span> <span class="n">edge_index</span><span class="p">,</span>
                 <span class="s2">"shifts"</span><span class="p">:</span> <span class="n">shifts</span><span class="p">,</span>
-                <span class="s2">"cell"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cell</span> <span class="k">if</span> <span class="n">cell</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">cell</span><span class="p">,</span>
+                <span class="s2">"cell"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cell</span> <span class="k">if</span> <span class="n">cell_i</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">cell_i</span><span class="p">,</span>
             <span class="p">}</span>
 
             <span class="n">E_vac</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="p">(</span><span class="n">input_dict</span><span class="p">,</span> <span class="n">compute_force</span><span class="o">=</span><span class="kc">False</span><span class="p">)[</span><span class="s2">"interaction_energy"</span><span class="p">]</span>
@@ -950,7 +1074,7 @@
                     <span class="n">charges_mm</span><span class="p">[</span><span class="n">i</span> <span class="p">:</span> <span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span>
                     <span class="n">xyz_qm</span><span class="p">[</span><span class="n">i</span> <span class="p">:</span> <span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span>
                     <span class="n">xyz_mm</span><span class="p">[</span><span class="n">i</span> <span class="p">:</span> <span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span>
-                    <span class="n">cell</span><span class="p">,</span>
+                    <span class="n">cell_i</span><span class="p">,</span>
                     <span class="n">qm_charge</span><span class="p">,</span>
                 <span class="p">)</span>
                 <span class="n">results_E_emle_static</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">E_emle</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span>
@@ -964,6 +1088,8 @@
 
 
 
+<div class="viewcode-block" id="MACEEMLEJoint">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLEJoint">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">MACEEMLEJoint</span><span class="p">(</span><span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with</span>
@@ -977,6 +1103,9 @@
     <span class="c1"># the required _is_emle attribute.</span>
     <span class="n">_is_emle</span> <span class="o">=</span> <span class="kc">True</span>
 
+    <span class="c1"># The properties are only available before the model is scripted.</span>
+    <span class="n">__jit_unused_properties__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"cutoff"</span><span class="p">,</span> <span class="s2">"switch_width"</span><span class="p">]</span>
+
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">emle_model</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
@@ -985,6 +1114,10 @@
         <span class="n">qm_charge</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
         <span class="n">mace_model</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
         <span class="n">use_dipoles</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">cutoff</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+        <span class="n">switch_width</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span>
+        <span class="n">dense_graph</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">use_fused_ops</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
         <span class="n">device</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
         <span class="n">dtype</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="p">):</span>
@@ -1033,6 +1166,30 @@
 <span class="sd">            part of the external parameters. The calculator only permits this</span>
 <span class="sd">            flag with the 'emle-mace' backend.</span>
 
+<span class="sd">        cutoff: float</span>
+<span class="sd">            The QM/MM cutoff distance in Angstrom. This is only used when</span>
+<span class="sd">            'preprocess' or 'use_switching_function' is requested when</span>
+<span class="sd">            calling the forward method, in which case it is required. MM</span>
+<span class="sd">            atoms further than this distance from the nearest QM atom will</span>
+<span class="sd">            not contribute to the embedding.</span>
+
+<span class="sd">        switch_width: float</span>
+<span class="sd">            The fraction of 'cutoff' over which the switching function (if</span>
+<span class="sd">            requested) scales the MM charges smoothly to zero, i.e. the</span>
+<span class="sd">            switching region is [(1 - switch_width) * cutoff, cutoff].</span>
+
+<span class="sd">        dense_graph: bool</span>
+<span class="sd">            Whether to pass all pairs of QM atoms to the MACE model, rather</span>
+<span class="sd">            than only those within its cutoff. This gives the same results,</span>
+<span class="sd">            since MACE zeroes the contributions of pairs beyond its cutoff,</span>
+<span class="sd">            and allows the model to be captured in a CUDA graph. Query by</span>
+<span class="sd">            committee, i.e. passing more than one MACE model, isn't supported</span>
+<span class="sd">            in a CUDA graph.</span>
+
+<span class="sd">        use_fused_ops: bool</span>
+<span class="sd">            Whether to use the fused C++/CUDA operators (see emle._ops) for the</span>
+<span class="sd">            EMLE model. See :class:`emle.models.EMLE` for the requirements.</span>
+
 <span class="sd">        device: torch.device</span>
 <span class="sd">            The device on which to run the model.</span>
 
@@ -1060,12 +1217,12 @@
             <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">dtype</span><span class="p">,</span> <span class="n">_torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">):</span>
                 <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'dtype' must be of type 'torch.dtype'"</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">get_default_dtype</span><span class="p">()</span>
+            <span class="n">dtype</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">get_default_dtype</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span> <span class="o">=</span> <span class="n">dtype</span>
 
-        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span>
-            <span class="s2">"_atomic_numbers"</span><span class="p">,</span>
-            <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
-        <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">dense_graph</span><span class="p">,</span> <span class="nb">bool</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'dense_graph' must be of type 'bool'"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_dense_graph</span> <span class="o">=</span> <span class="n">dense_graph</span>
 
         <span class="c1"># Create an instance of the EMLE model.</span>
         <span class="c1"># alpha_mode is hard-coded to "fixed" here: MACEEMLEJoint currently only</span>
@@ -1076,6 +1233,9 @@
             <span class="n">alpha_mode</span><span class="o">=</span><span class="s2">"fixed"</span><span class="p">,</span>
             <span class="n">mm_charges</span><span class="o">=</span><span class="n">mm_charges</span><span class="p">,</span>
             <span class="n">qm_charge</span><span class="o">=</span><span class="n">qm_charge</span><span class="p">,</span>
+            <span class="n">cutoff</span><span class="o">=</span><span class="n">cutoff</span><span class="p">,</span>
+            <span class="n">switch_width</span><span class="o">=</span><span class="n">switch_width</span><span class="p">,</span>
+            <span class="n">use_fused_ops</span><span class="o">=</span><span class="n">use_fused_ops</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">,</span>
             <span class="n">create_aev_calculator</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
@@ -1174,14 +1334,12 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_z_table</span> <span class="o">=</span> <span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">z</span><span class="o">.</span><span class="n">item</span><span class="p">())</span> <span class="k">for</span> <span class="n">z</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="o">.</span><span class="n">atomic_numbers</span><span class="p">]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_r_max</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="o">.</span><span class="n">r_max</span><span class="o">.</span><span class="n">item</span><span class="p">()</span>
 
-        <span class="c1"># Initialise the node attributes.</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span><span class="s2">"_node_attrs"</span><span class="p">,</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([],</span> <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">))</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span>
-            <span class="s2">"_ptr"</span><span class="p">,</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span>
-            <span class="s2">"_batch"</span><span class="p">,</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span><span class="p">,</span> <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-        <span class="p">)</span>
+        <span class="c1"># Map atomic numbers to their index in the z_table.</span>
+        <span class="n">z_to_index</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="mi">119</span><span class="p">,),</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">index</span><span class="p">,</span> <span class="n">z</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_z_table</span><span class="p">):</span>
+            <span class="n">z_to_index</span><span class="p">[</span><span class="n">z</span><span class="p">]</span> <span class="o">=</span> <span class="n">index</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span><span class="s2">"_z_to_index"</span><span class="p">,</span> <span class="n">z_to_index</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_num_elements</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_z_table</span><span class="p">)</span>
 
         <span class="c1"># No PBCs for now.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">register_buffer</span><span class="p">(</span>
@@ -1248,118 +1406,98 @@
 
         <span class="k">return</span> <span class="n">source_model</span>
 
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_to_one_hot</span><span class="p">(</span><span class="n">indices</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">num_classes</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Convert a tensor of indices to one-hot encoding.</span>
-
-<span class="sd">        Parameters</span>
-<span class="sd">        ----------</span>
-
-<span class="sd">        indices: torch.Tensor</span>
-<span class="sd">            Tensor of indices.</span>
-
-<span class="sd">        num_classes: int</span>
-<span class="sd">            Number of classes of atomic numbers.</span>
-
-<span class="sd">        Returns</span>
-<span class="sd">        -------</span>
-
-<span class="sd">        oh: torch.Tensor</span>
-<span class="sd">            One-hot encoding of the indices.</span>
-<span class="sd">        """</span>
-        <span class="n">shape</span> <span class="o">=</span> <span class="n">indices</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="p">(</span><span class="n">num_classes</span><span class="p">,)</span>
-        <span class="n">oh</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">shape</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">indices</span><span class="o">.</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="n">shape</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">oh</span><span class="o">.</span><span class="n">scatter_</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="n">indices</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_atomic_numbers_to_indices</span><span class="p">(</span>
-        <span class="n">atomic_numbers</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">z_table</span><span class="p">:</span> <span class="n">List</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Get the indices of the atomic numbers in the z_table.</span>
-
-<span class="sd">        Parameters</span>
-<span class="sd">        ----------</span>
-
-<span class="sd">        atomic_numbers: torch.Tensor (N_ATOMS,)</span>
-<span class="sd">            Atomic numbers of QM atoms.</span>
-
-<span class="sd">        z_table: List[int]</span>
-<span class="sd">            List of atomic numbers in the MACE model.</span>
-
-<span class="sd">        Returns</span>
-<span class="sd">        -------</span>
-
-<span class="sd">        indices: torch.Tensor (N_ATOMS, 1)</span>
-<span class="sd">            Indices of the atomic numbers in the z_table.</span>
-<span class="sd">        """</span>
-        <span class="k">return</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">z_table</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="n">z</span><span class="p">)</span> <span class="k">for</span> <span class="n">z</span> <span class="ow">in</span> <span class="n">atomic_numbers</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span>
-        <span class="p">)</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_get_node_attrs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">atomic_numbers</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Internal method to get the node attributes for the MACE model.</span>
-
-<span class="sd">        Parameters</span>
-<span class="sd">        ----------</span>
-
-<span class="sd">        atomic_numbers: torch.Tensor (N_ATOMS,)</span>
-<span class="sd">            Atomic numbers of QM atoms.</span>
-
-<span class="sd">        Returns</span>
-<span class="sd">        -------</span>
-
-<span class="sd">        node_attrs: torch.Tensor (N_ATOMS, N_FEATURES)</span>
-<span class="sd">            Node attributes for the MACE model.</span>
-<span class="sd">        """</span>
-        <span class="n">ids</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers_to_indices</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">,</span> <span class="n">z_table</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_z_table</span><span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_to_one_hot</span><span class="p">(</span><span class="n">ids</span><span class="p">,</span> <span class="n">num_classes</span><span class="o">=</span><span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_z_table</span><span class="p">))</span>
-
     <span class="k">def</span><span class="w"> </span><span class="nf">__getstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">_get_mace_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">):</span>
         <span class="n">_set_mace_state</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">)</span>
 
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">cutoff</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">switch_width</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        The fraction of the cutoff over which the switching function is</span>
+<span class="sd">        applied.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">switch_width</span>
+
+<div class="viewcode-block" id="MACEEMLEJoint.set_cutoff">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLEJoint.set_cutoff">[docs]</a>
+    <span class="nd">@_torch</span><span class="o">.</span><span class="n">jit</span><span class="o">.</span><span class="n">unused</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cutoff</span><span class="p">,</span> <span class="n">switch_width</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Set the QM/MM cutoff and, optionally, the width of the switching</span>
+<span class="sd">        function. This should be called before the model is scripted.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+
+<span class="sd">        cutoff: float</span>
+<span class="sd">            The QM/MM cutoff distance in Angstrom, or None for no cutoff.</span>
+
+<span class="sd">        switch_width: float</span>
+<span class="sd">            The fraction of 'cutoff' over which the switching function (if</span>
+<span class="sd">            requested) scales the MM charges smoothly to zero. If None, the</span>
+<span class="sd">            current value is kept.</span>
+<span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">set_cutoff</span><span class="p">(</span><span class="n">cutoff</span><span class="p">,</span> <span class="n">switch_width</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="MACEEMLEJoint.to">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLEJoint.to">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">to</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Performs Tensor dtype and/or device conversion on the model.</span>
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="n">device</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">_C</span><span class="o">.</span><span class="n">_nn</span><span class="o">.</span><span class="n">_parse_to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">device</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span>
             <span class="p">[</span><span class="n">model</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span> <span class="k">for</span> <span class="n">model</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span><span class="p">]</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span>
+        <span class="k">return</span> <span class="bp">self</span></div>
 
+
+<div class="viewcode-block" id="MACEEMLEJoint.cpu">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLEJoint.cpu">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">cpu</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Move all model parameters and buffers to CPU memory.</span>
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span>
             <span class="p">[</span><span class="n">model</span><span class="o">.</span><span class="n">cpu</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span> <span class="k">for</span> <span class="n">model</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span><span class="p">]</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span>
+        <span class="k">return</span> <span class="bp">self</span></div>
 
+
+<div class="viewcode-block" id="MACEEMLEJoint.cuda">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLEJoint.cuda">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">cuda</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Move all model parameters and buffers to CUDA memory.</span>
 <span class="sd">        """</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span>
             <span class="p">[</span><span class="n">model</span><span class="o">.</span><span class="n">cuda</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span> <span class="k">for</span> <span class="n">model</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span><span class="p">]</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span>
+        <span class="k">return</span> <span class="bp">self</span></div>
 
+
+<div class="viewcode-block" id="MACEEMLEJoint.double">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLEJoint.double">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">double</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Cast all floating point model parameters and buffers to float64 precision.</span>
@@ -1369,8 +1507,11 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span>
             <span class="p">[</span><span class="n">model</span><span class="o">.</span><span class="n">double</span><span class="p">()</span> <span class="k">for</span> <span class="n">model</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span><span class="p">]</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span>
+        <span class="k">return</span> <span class="bp">self</span></div>
 
+
+<div class="viewcode-block" id="MACEEMLEJoint.float">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLEJoint.float">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">float</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Cast all floating point model parameters and buffers to float32 precision.</span>
@@ -1380,8 +1521,11 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span>
             <span class="p">[</span><span class="n">model</span><span class="o">.</span><span class="n">float</span><span class="p">()</span> <span class="k">for</span> <span class="n">model</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mace_models</span><span class="p">]</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span>
+        <span class="k">return</span> <span class="bp">self</span></div>
 
+
+<div class="viewcode-block" id="MACEEMLEJoint.forward">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLEJoint.forward">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">atomic_numbers</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
@@ -1390,6 +1534,8 @@
         <span class="n">xyz_mm</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">cell</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">qm_charge</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
+        <span class="n">preprocess</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">use_switching_function</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Compute the MACE and static and induced EMLE energy components.</span>
@@ -1415,6 +1561,21 @@
 <span class="sd">        qm_charge: int</span>
 <span class="sd">            The charge on the QM region.</span>
 
+<span class="sd">        preprocess: bool</span>
+<span class="sd">            Whether to pre-process the input coordinates. This makes whole</span>
+<span class="sd">            the QM region, re-images the MM atoms to their minimum image</span>
+<span class="sd">            position with respect to the QM region centre, and applies a hard</span>
+<span class="sd">            distance cutoff, zeroing the charges of MM atoms further than</span>
+<span class="sd">            'cutoff' (set in the constructor) from the nearest QM atom. The</span>
+<span class="sd">            processed coordinates are used by both the in vacuo and EMLE</span>
+<span class="sd">            models. Requires 'cutoff' to have been set when the model was</span>
+<span class="sd">            created.</span>
+
+<span class="sd">        use_switching_function: bool</span>
+<span class="sd">            Whether to scale the MM charges using a smooth switching</span>
+<span class="sd">            function. Requires 'cutoff' to have been set when the model was</span>
+<span class="sd">            created.</span>
+
 <span class="sd">        Returns</span>
 <span class="sd">        -------</span>
 
@@ -1437,6 +1598,21 @@
             <span class="n">charges_mm</span> <span class="o">=</span> <span class="n">charges_mm</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">cell</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">cell</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
                 <span class="n">cell</span> <span class="o">=</span> <span class="n">cell</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+
+        <span class="c1"># Pre-process the coordinates and apply the switching function.</span>
+        <span class="n">xyz_qm</span><span class="p">,</span> <span class="n">xyz_mm</span><span class="p">,</span> <span class="n">charges_mm</span> <span class="o">=</span> <span class="n">_apply_cutoff</span><span class="p">(</span>
+            <span class="n">atomic_numbers</span><span class="p">,</span>
+            <span class="n">charges_mm</span><span class="p">,</span>
+            <span class="n">xyz_qm</span><span class="p">,</span>
+            <span class="n">xyz_mm</span><span class="p">,</span>
+            <span class="n">cell</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_cutoff</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_switch_width</span><span class="p">,</span>
+            <span class="n">preprocess</span><span class="p">,</span>
+            <span class="n">use_switching_function</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">preprocess</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_emle</span><span class="o">.</span><span class="n">_check_box</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">,</span> <span class="n">xyz_qm</span><span class="p">,</span> <span class="n">cell</span><span class="p">)</span>
 
         <span class="c1"># Store the number of batches.</span>
         <span class="n">num_batches</span> <span class="o">=</span> <span class="n">atomic_numbers</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
@@ -1470,46 +1646,51 @@
             <span class="n">num_batches</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
         <span class="p">)</span>
 
+        <span class="c1"># The graph inputs for a single configuration, created on the device.</span>
+        <span class="n">num_atoms</span> <span class="o">=</span> <span class="n">atomic_numbers</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+        <span class="n">ptr</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span> <span class="o">*</span> <span class="n">num_atoms</span>
+        <span class="n">batch</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">num_atoms</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
+
         <span class="c1"># Loop over the batches.</span>
         <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_batches</span><span class="p">):</span>
             <span class="c1"># Get the edge index and shifts for this configuration.</span>
-            <span class="n">edge_index</span><span class="p">,</span> <span class="n">shifts</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_get_neighbor_pairs</span><span class="p">(</span>
-                <span class="n">xyz_qm</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="kc">None</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_r_max</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span> <span class="n">device</span>
-            <span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dense_graph</span><span class="p">:</span>
+                <span class="n">edge_index</span><span class="p">,</span> <span class="n">shifts</span> <span class="o">=</span> <span class="n">_get_all_pairs</span><span class="p">(</span><span class="n">num_atoms</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span> <span class="n">device</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">edge_index</span><span class="p">,</span> <span class="n">shifts</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_get_neighbor_pairs</span><span class="p">(</span>
+                    <span class="n">xyz_qm</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="kc">None</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_r_max</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span> <span class="n">device</span>
+                <span class="p">)</span>
 
             <span class="c1"># Get the cell for this configuration.</span>
+            <span class="n">cell_i</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
             <span class="k">if</span> <span class="n">cell</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">cell</span> <span class="o">=</span> <span class="n">cell</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
+                <span class="n">cell_i</span> <span class="o">=</span> <span class="n">cell</span> <span class="k">if</span> <span class="n">cell</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">2</span> <span class="k">else</span> <span class="n">cell</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+                <span class="n">cell_i</span> <span class="o">=</span> <span class="n">cell_i</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
 
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">_torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="p">):</span>
-                <span class="c1"># Update the node attributes if the atomic numbers have changed.</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_node_attrs</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">_get_node_attrs</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">[</span><span class="n">i</span><span class="p">])</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-                <span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_ptr</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-                    <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_node_attrs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]],</span>
-                    <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span><span class="p">,</span>
-                    <span class="n">requires_grad</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-                <span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_batch</span> <span class="o">=</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">_node_attrs</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">long</span>
-                <span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span> <span class="o">=</span> <span class="n">atomic_numbers</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+            <span class="n">node_attrs</span> <span class="o">=</span> <span class="n">_get_node_attrs</span><span class="p">(</span>
+                <span class="n">atomic_numbers</span><span class="p">[</span><span class="n">i</span><span class="p">],</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_z_to_index</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_num_elements</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_dense_graph</span><span class="p">,</span>
+            <span class="p">)</span>
 
             <span class="n">positions</span> <span class="o">=</span> <span class="n">xyz_qm</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">)</span>
 
             <span class="c1"># Create the input dictionary</span>
             <span class="n">input_dict</span> <span class="o">=</span> <span class="p">{</span>
-                <span class="s2">"ptr"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ptr</span><span class="p">,</span>
-                <span class="s2">"node_attrs"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_node_attrs</span><span class="p">,</span>
-                <span class="s2">"batch"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_batch</span><span class="p">,</span>
-                <span class="s2">"head"</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">int</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+                <span class="s2">"ptr"</span><span class="p">:</span> <span class="n">ptr</span><span class="p">,</span>
+                <span class="s2">"node_attrs"</span><span class="p">:</span> <span class="n">node_attrs</span><span class="p">,</span>
+                <span class="s2">"batch"</span><span class="p">:</span> <span class="n">batch</span><span class="p">,</span>
+                <span class="s2">"head"</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_torch</span><span class="o">.</span><span class="n">int</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">),</span>
                 <span class="s2">"pbc"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pbc</span><span class="p">,</span>
                 <span class="s2">"positions"</span><span class="p">:</span> <span class="n">positions</span><span class="p">,</span>
                 <span class="s2">"edge_index"</span><span class="p">:</span> <span class="n">edge_index</span><span class="p">,</span>
                 <span class="s2">"shifts"</span><span class="p">:</span> <span class="n">shifts</span><span class="p">,</span>
-                <span class="s2">"cell"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cell</span> <span class="k">if</span> <span class="n">cell</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">cell</span><span class="p">,</span>
-                <span class="s2">"total_charge"</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">qm_charge</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
+                <span class="s2">"cell"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cell</span> <span class="k">if</span> <span class="n">cell_i</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">cell_i</span><span class="p">,</span>
+                <span class="s2">"total_charge"</span><span class="p">:</span> <span class="n">_torch</span><span class="o">.</span><span class="n">full</span><span class="p">(</span>
+                    <span class="p">(</span><span class="mi">1</span><span class="p">,),</span> <span class="n">qm_charge</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span>
+                <span class="p">),</span>
             <span class="p">}</span>
 
             <span class="c1"># Run MACE once, reusing its output to feed EMLE via external_params.</span>
@@ -1620,7 +1801,7 @@
                     <span class="n">charges_mm</span><span class="p">[</span><span class="n">i</span> <span class="p">:</span> <span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span>
                     <span class="n">xyz_qm</span><span class="p">[</span><span class="n">i</span> <span class="p">:</span> <span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span>
                     <span class="n">xyz_mm</span><span class="p">[</span><span class="n">i</span> <span class="p">:</span> <span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span>
-                    <span class="n">cell</span><span class="p">,</span>
+                    <span class="n">cell_i</span><span class="p">,</span>
                     <span class="n">qm_charge</span><span class="p">,</span>
                     <span class="n">external_params</span><span class="p">,</span>
                 <span class="p">)</span>
@@ -1630,8 +1811,11 @@
         <span class="c1"># Return the MACE and EMLE energy components.</span>
         <span class="k">return</span> <span class="n">_torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span>
             <span class="p">[</span><span class="n">results_E_vac</span><span class="p">,</span> <span class="n">results_E_emle_static</span><span class="p">,</span> <span class="n">results_E_emle_induced</span><span class="p">]</span>
-        <span class="p">)</span>
+        <span class="p">)</span></div>
 
+
+<div class="viewcode-block" id="MACEEMLEJoint.reset_emle">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.MACEEMLEJoint.reset_emle">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">reset_emle</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Clear the per-frame EMLE output buffers.</span>
@@ -1645,7 +1829,9 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">emle_values</span><span class="p">[</span><span class="s2">"q_core"</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">emle_values</span><span class="p">[</span><span class="s2">"q_val"</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">emle_values</span><span class="p">[</span><span class="s2">"q"</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">emle_values</span><span class="p">[</span><span class="s2">"mu"</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">emle_values</span><span class="p">[</span><span class="s2">"mu"</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span></div>
+</div>
+
 </pre></div>
         </article>
       </div>
@@ -1660,7 +1846,7 @@
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             

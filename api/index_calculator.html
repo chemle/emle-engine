@@ -3,7 +3,7 @@
   <head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
-<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="emle.train" href="index_train.html"><link rel="prev" title="emle.models" href="index_models.html">
+<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="emle._compiler" href="index_compiler.html"><link rel="prev" title="emle.models" href="index_models.html">
         <link rel="prefetch" href="../_static/logo.jpg" as="image">
 
     <link rel="shortcut icon" href="../_static/favicon.png"><!-- Generated with Sphinx 9.2.0 and Furo 2025.12.19 -->
@@ -201,6 +201,9 @@
 <li class="toctree-l1"><a class="reference internal" href="../dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="../analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -210,6 +213,7 @@
 <li class="toctree-l1 current has-children"><a class="reference internal" href="index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" checked="" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul class="current">
 <li class="toctree-l2"><a class="reference internal" href="index_models.html">emle.models</a></li>
 <li class="toctree-l2 current current-page"><a class="current reference internal" href="#">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="index_train.html">emle.train</a></li>
 <li class="toctree-l2"><a class="reference internal" href="index_backends.html">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="index_analyzer.html">emle._analyzer</a></li>
@@ -410,8 +414,7 @@ which are the only ones supported unless declared with
 ‘model_charges’ and ‘model_mults’, along with a placeholder name for
 the xyz file that will be replaced with the file generated at runtime,
 e.g.:</p>
-<blockquote>
-<div><p>%pal nprocs 4 end
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span>%pal nprocs 4 end
 !BLYP 6-31G* verytightscf
 %method
 grid 4
@@ -423,8 +426,9 @@ end
 %MaxCore 1024
 ! ENGRAD
 ! Angs NoUseSym
-<a href="#id1"><span class="problematic" id="id2">*</span></a>xyzfile 0 1 inpfile.xyz</p>
-</div></blockquote>
+*xyzfile 0 1 inpfile.xyz
+</pre></div>
+</div>
 </p></li>
 <li><p><strong>energy_frequency</strong> (<em>int</em>) – The frequency of logging energies to file. If 0, then no energies are
 logged.</p></li>
@@ -484,12 +488,12 @@ between them when called multiple times.</p>
       <footer>
         
         <div class="related-pages">
-          <a class="next-page" href="index_train.html">
+          <a class="next-page" href="index_compiler.html">
               <div class="page-info">
                 <div class="context">
                   <span>Next</span>
                 </div>
-                <div class="title">emle.train</div>
+                <div class="title">emle._compiler</div>
               </div>
               <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
             </a>
@@ -510,7 +514,7 @@ between them when called multiple times.</p>
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             

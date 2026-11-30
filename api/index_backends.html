@@ -201,6 +201,9 @@
 <li class="toctree-l1"><a class="reference internal" href="../dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="../analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -210,6 +213,7 @@
 <li class="toctree-l1 current has-children"><a class="reference internal" href="index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" checked="" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul class="current">
 <li class="toctree-l2"><a class="reference internal" href="index_models.html">emle.models</a></li>
 <li class="toctree-l2"><a class="reference internal" href="index_calculator.html">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="index_train.html">emle.train</a></li>
 <li class="toctree-l2 current current-page"><a class="current reference internal" href="#">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="index_analyzer.html">emle._analyzer</a></li>
@@ -275,7 +279,7 @@ multiplicities and electronic states (0 is the ground state) that the
 model supports, as a tuple, or None for any value. The default is a
 neutral singlet in the ground state. Of the ‘qm_charge’, ‘mult’ and
 ‘state’ arguments, those that ‘calculate’ takes are passed to it, or all
-of them if it takes ‘<a href="#id1"><span class="problematic" id="id2">**</span></a>kwargs’.</p>
+of them if it takes <code class="docutils literal notranslate"><span class="pre">**kwargs</span></code>.</p>
 <p>Constructor.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -289,6 +293,40 @@ of them if it takes ‘<a href="#id1"><span class="problematic" id="id2">**</spa
 <dl class="py method">
 <dt class="sig sig-object py" id="emle._backends._backend.Backend.calculate">
 <span class="sig-name descname"><span class="pre">calculate</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">atomic_numbers</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">forces</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/_backends/_backend.html#Backend.calculate"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle._backends._backend.Backend.calculate" title="Link to this definition">¶</a></dt>
+<dd><p>Compute the energy and forces.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>atomic_numbers</strong> (<em>numpy.ndarray</em><em>, </em><em>(</em><em>N_BATCH</em><em>, </em><em>N_QM_ATOMS</em><em>,</em><em>)</em>) – The atomic numbers of the atoms in the QM region.</p></li>
+<li><p><strong>xyz</strong> (<em>numpy.ndarray</em><em>, </em><em>(</em><em>N_BATCH</em><em>, </em><em>N_QM_ATOMS</em><em>, </em><em>3</em><em>)</em>) – The coordinates of the atoms in the QM region in Angstrom.</p></li>
+<li><p><strong>forces</strong> (<em>bool</em>) – Whether to calculate and return forces.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p><ul class="simple">
+<li><p><strong>energy</strong> (<em>float</em>) – The in-vacuo energy in Eh.</p></li>
+<li><p><strong>forces</strong> (<em>numpy.ndarray</em>) – The in-vacuo forces in Eh/Bohr.</p></li>
+</ul>
+</p>
+</dd>
+</dl>
+</dd></dl>
+
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="emle._backends._ace.ACE">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">emle._backends._ace.</span></span><span class="sig-name descname"><span class="pre">ACE</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">model</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/_backends/_ace.html#ACE"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle._backends._ace.ACE" title="Link to this definition">¶</a></dt>
+<dd><p>ACE in-vacuo backend implementation.</p>
+<p>Initialize the ACE in-vacuo backend.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>model</strong> (<em>str</em>) – The path to the ACE model.</p>
+</dd>
+</dl>
+<dl class="py method">
+<dt class="sig sig-object py" id="emle._backends._ace.ACE.calculate">
+<span class="sig-name descname"><span class="pre">calculate</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">atomic_numbers</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">forces</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/_backends/_ace.html#ACE.calculate"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle._backends._ace.ACE.calculate" title="Link to this definition">¶</a></dt>
 <dd><p>Compute the energy and forces.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -636,7 +674,7 @@ dynamics engine.</p>
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             
@@ -660,6 +698,10 @@ dynamics engine.</p>
 <li><a class="reference internal" href="#">emle._backends</a><ul>
 <li><a class="reference internal" href="#emle._backends._backend.Backend"><code class="docutils literal notranslate"><span class="pre">Backend</span></code></a><ul>
 <li><a class="reference internal" href="#emle._backends._backend.Backend.calculate"><code class="docutils literal notranslate"><span class="pre">Backend.calculate()</span></code></a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#emle._backends._ace.ACE"><code class="docutils literal notranslate"><span class="pre">ACE</span></code></a><ul>
+<li><a class="reference internal" href="#emle._backends._ace.ACE.calculate"><code class="docutils literal notranslate"><span class="pre">ACE.calculate()</span></code></a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#emle._backends.AIMNet2"><code class="docutils literal notranslate"><span class="pre">AIMNet2</span></code></a><ul>

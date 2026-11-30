@@ -200,6 +200,9 @@
 <li class="toctree-l1"><a class="reference internal" href="../../../dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="../../../analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -209,6 +212,7 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../api/index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_models.html">emle.models</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_calculator.html">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api/index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_train.html">emle.train</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_backends.html">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../api/index_analyzer.html">emle._analyzer</a></li>
@@ -278,9 +282,10 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">._emle_base</span><span class="w"> </span><span class="kn">import</span> <span class="n">EMLEBase</span> <span class="k">as</span> <span class="n">_EMLEBase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">_apply_switching_function</span><span class="p">,</span>
-    <span class="n">_preprocess_coordinates</span><span class="p">,</span>
+    <span class="n">_apply_cutoff</span><span class="p">,</span>
+    <span class="n">_box_too_small</span><span class="p">,</span>
     <span class="n">_sanitize_alpha_mode</span><span class="p">,</span>
+    <span class="n">_warn_box_too_small</span><span class="p">,</span>
 <span class="p">)</span>
 
 
@@ -304,6 +309,9 @@
     <span class="c1"># TorchScript constant, so that the fused operator branch of forward is</span>
     <span class="c1"># only compiled when the operators are used.</span>
     <span class="n">__constants__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"_use_fused_ops"</span><span class="p">]</span>
+
+    <span class="c1"># The properties are only available before the model is scripted.</span>
+    <span class="n">__jit_unused_properties__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"cutoff"</span><span class="p">,</span> <span class="s2">"switch_width"</span><span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -443,19 +451,9 @@
             <span class="k">if</span> <span class="n">mm_charges</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"'mm_charges' must be a 1D array"</span><span class="p">)</span>
 
-        <span class="k">if</span> <span class="n">cutoff</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">cutoff</span><span class="p">,</span> <span class="p">(</span><span class="nb">int</span><span class="p">,</span> <span class="nb">float</span><span class="p">)):</span>
-                <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'cutoff' must be of type 'float'"</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">cutoff</span> <span class="o">&lt;=</span> <span class="mf">0.0</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"'cutoff' must be greater than zero"</span><span class="p">)</span>
-            <span class="n">cutoff</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">cutoff</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_cutoff</span> <span class="o">=</span> <span class="n">cutoff</span>
-
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">switch_width</span><span class="p">,</span> <span class="p">(</span><span class="nb">int</span><span class="p">,</span> <span class="nb">float</span><span class="p">)):</span>
+        <span class="k">if</span> <span class="n">switch_width</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'switch_width' must be of type 'float'"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="mf">0.0</span> <span class="o">&lt;</span> <span class="n">switch_width</span> <span class="o">&lt;=</span> <span class="mf">1.0</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"'switch_width' must be in the range (0, 1]"</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_switch_width</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">switch_width</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">set_cutoff</span><span class="p">(</span><span class="n">cutoff</span><span class="p">,</span> <span class="n">switch_width</span><span class="p">)</span>
 
         <span class="k">if</span> <span class="n">model</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
@@ -587,6 +585,71 @@
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">,</span>
         <span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cutoff</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">switch_width</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        The fraction of the cutoff over which the switching function is</span>
+<span class="sd">        applied.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_switch_width</span>
+
+<div class="viewcode-block" id="EMLE.set_cutoff">
+<a class="viewcode-back" href="../../../api/index_models.html#emle.models.EMLE.set_cutoff">[docs]</a>
+    <span class="nd">@_torch</span><span class="o">.</span><span class="n">jit</span><span class="o">.</span><span class="n">unused</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">set_cutoff</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cutoff</span><span class="p">,</span> <span class="n">switch_width</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Set the QM/MM cutoff and, optionally, the width of the switching</span>
+<span class="sd">        function. This should be called before the model is scripted.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+
+<span class="sd">        cutoff: float</span>
+<span class="sd">            The QM/MM cutoff distance in Angstrom, or None for no cutoff.</span>
+
+<span class="sd">        switch_width: float</span>
+<span class="sd">            The fraction of 'cutoff' over which the switching function (if</span>
+<span class="sd">            requested) scales the MM charges smoothly to zero. If None, the</span>
+<span class="sd">            current value is kept.</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="n">cutoff</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">cutoff</span><span class="p">,</span> <span class="p">(</span><span class="nb">int</span><span class="p">,</span> <span class="nb">float</span><span class="p">)):</span>
+                <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'cutoff' must be of type 'float'"</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">cutoff</span> <span class="o">&lt;=</span> <span class="mf">0.0</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"'cutoff' must be greater than zero"</span><span class="p">)</span>
+            <span class="n">cutoff</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">cutoff</span><span class="p">)</span>
+
+        <span class="k">if</span> <span class="n">switch_width</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">switch_width</span><span class="p">,</span> <span class="p">(</span><span class="nb">int</span><span class="p">,</span> <span class="nb">float</span><span class="p">)):</span>
+                <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'switch_width' must be of type 'float'"</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="mf">0.0</span> <span class="o">&lt;</span> <span class="n">switch_width</span> <span class="o">&lt;=</span> <span class="mf">1.0</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"'switch_width' must be in the range (0, 1]"</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_switch_width</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">switch_width</span><span class="p">)</span>
+
+        <span class="bp">self</span><span class="o">.</span><span class="n">_cutoff</span> <span class="o">=</span> <span class="n">cutoff</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_box_warned</span> <span class="o">=</span> <span class="kc">False</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_check_box</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">atomic_numbers</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">xyz_qm</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">cell</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span>
+    <span class="p">):</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Warn once if the cell is too small for the cutoff and the QM region,</span>
+<span class="sd">        which must be whole.</span>
+<span class="sd">        """</span>
+        <span class="n">cutoff</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cutoff</span>
+        <span class="k">if</span> <span class="n">cutoff</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_box_warned</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">_box_too_small</span><span class="p">(</span><span class="n">atomic_numbers</span><span class="p">,</span> <span class="n">xyz_qm</span><span class="p">,</span> <span class="n">cell</span><span class="p">,</span> <span class="n">cutoff</span><span class="p">):</span>
+                <span class="n">_warn_box_too_small</span><span class="p">()</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_box_warned</span> <span class="o">=</span> <span class="kc">True</span>
 
 <div class="viewcode-block" id="EMLE.to">
 <a class="viewcode-back" href="../../../api/index_models.html#emle.models.EMLE.to">[docs]</a>
@@ -756,47 +819,30 @@
 
         <span class="n">batch_size</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
 
-        <span class="c1"># Ensure cell is a tensor and repeat for batch size if necessary.</span>
+        <span class="c1"># Ensure cell is a tensor and expand it to the batch size.</span>
         <span class="k">if</span> <span class="n">cell</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">cell</span><span class="p">,</span> <span class="n">_torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">):</span>
+                <span class="n">cell</span> <span class="o">=</span> <span class="n">cell</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_xyz_qm</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_xyz_qm</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
                 <span class="k">if</span> <span class="n">cell</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
-                    <span class="n">cell</span> <span class="o">=</span> <span class="n">cell</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">batch_size</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_device</span><span class="p">)</span>
+                    <span class="n">cell</span> <span class="o">=</span> <span class="n">cell</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+                <span class="n">cell</span> <span class="o">=</span> <span class="n">cell</span><span class="o">.</span><span class="n">expand</span><span class="p">(</span><span class="n">batch_size</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"'cell' must be of type 'torch.Tensor'"</span><span class="p">)</span>
 
-        <span class="c1"># Pre-process the coordinates.</span>
+        <span class="c1"># Pre-process the coordinates and apply the switching function.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_qm</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_mm</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_charges_mm</span> <span class="o">=</span> <span class="n">_apply_cutoff</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_charges_mm</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_qm</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_mm</span><span class="p">,</span>
+            <span class="n">cell</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_cutoff</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_switch_width</span><span class="p">,</span>
+            <span class="n">preprocess</span><span class="p">,</span>
+            <span class="n">use_switching_function</span><span class="p">,</span>
+        <span class="p">)</span>
         <span class="k">if</span> <span class="n">preprocess</span><span class="p">:</span>
-            <span class="n">cutoff</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cutoff</span>
-            <span class="k">if</span> <span class="n">cutoff</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"'cutoff' must be specified when creating the EMLE model "</span>
-                    <span class="s2">"in order to use 'preprocess'"</span>
-                <span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_qm</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_mm</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_charges_mm</span> <span class="o">=</span> <span class="n">_preprocess_coordinates</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_charges_mm</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_qm</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_mm</span><span class="p">,</span>
-                <span class="n">cell</span><span class="p">,</span>
-                <span class="n">cutoff</span><span class="p">,</span>
-            <span class="p">)</span>
-
-        <span class="c1"># Apply the switching function to the MM charges.</span>
-        <span class="k">if</span> <span class="n">use_switching_function</span><span class="p">:</span>
-            <span class="n">cutoff</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cutoff</span>
-            <span class="k">if</span> <span class="n">cutoff</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"'cutoff' must be specified when creating the EMLE model "</span>
-                    <span class="s2">"in order to use 'use_switching_function'"</span>
-                <span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_charges_mm</span> <span class="o">=</span> <span class="n">_apply_switching_function</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_charges_mm</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_qm</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_mm</span><span class="p">,</span>
-                <span class="n">cutoff</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_switch_width</span><span class="p">,</span>
-            <span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_check_box</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_atomic_numbers</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_xyz_qm</span><span class="p">,</span> <span class="n">cell</span><span class="p">)</span>
 
         <span class="c1"># Ensure qm_charge is a tensor and repeat for batch size if necessary</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">qm_charge</span><span class="p">,</span> <span class="nb">int</span><span class="p">):</span>
@@ -921,7 +967,7 @@
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             

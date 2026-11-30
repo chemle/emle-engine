@@ -201,6 +201,9 @@
 <li class="toctree-l1"><a class="reference internal" href="../dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="../analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -210,6 +213,7 @@
 <li class="toctree-l1 current has-children"><a class="reference internal" href="index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" checked="" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul class="current">
 <li class="toctree-l2 current current-page"><a class="current reference internal" href="#">emle.models</a></li>
 <li class="toctree-l2"><a class="reference internal" href="index_calculator.html">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="index_train.html">emle.train</a></li>
 <li class="toctree-l2"><a class="reference internal" href="index_backends.html">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="index_analyzer.html">emle._analyzer</a></li>
@@ -415,23 +419,19 @@ A_thole tensor for a batch of QM systems.</p>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p><dl class="simple">
-<dt><strong>result</strong> –      torch.Tensor (N_BATCH, N_QM_ATOMS,),</dt><dd><p>torch.Tensor (N_BATCH, N_QM_ATOMS,),
-torch.Tensor (N_BATCH, N_QM_ATOMS * 3, N_QM_ATOMS * 3,))</p>
-</dd>
-</dl>
-<p>Valence widths, core charges, valence charges, A_thole tensor</p>
-</p>
+<dd class="field-even"><p><strong>result</strong> – Valence widths, core charges and valence charges, with shape
+(N_BATCH, N_QM_ATOMS), and the A_thole tensor, with shape
+(N_BATCH, N_QM_ATOMS * 3, N_QM_ATOMS * 3).</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p>(torch.Tensor (N_BATCH, N_QM_ATOMS,),</p>
+<dd class="field-odd"><p>Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]</p>
 </dd>
 </dl>
 </dd></dl>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="emle.models.EMLEBase.get_induced_energy">
-<span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">get_induced_energy</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">A_thole</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">s</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mesh_data</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tuple</span><span class="p"><span class="pre">[</span></span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">]</span></span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mask</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tensor</span></span></span><a class="reference internal" href="../_modules/emle/models/_emle_base.html#EMLEBase.get_induced_energy"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.EMLEBase.get_induced_energy" title="Link to this definition">¶</a></dt>
+<span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">get_induced_energy</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">A_thole</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">s</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mesh_data</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tuple</span><span class="p"><span class="pre">[</span></span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">]</span></span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mask</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tensor</span></span></span><a class="reference internal" href="../_modules/emle/models/_emle_base.html#EMLEBase.get_induced_energy"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.EMLEBase.get_induced_energy" title="Link to this definition">¶</a></dt>
 <dd><p>Calculate the induced electrostatic energy.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -454,7 +454,7 @@ torch.Tensor (N_BATCH, N_QM_ATOMS * 3, N_QM_ATOMS * 3,))</p>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="emle.models.EMLEBase.get_static_energy">
-<span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">get_static_energy</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">q_core</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">q_val</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mesh_data</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tuple</span><span class="p"><span class="pre">[</span></span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">]</span></span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mu</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tensor</span></span></span><a class="reference internal" href="../_modules/emle/models/_emle_base.html#EMLEBase.get_static_energy"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.EMLEBase.get_static_energy" title="Link to this definition">¶</a></dt>
+<span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">get_static_energy</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">q_core</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">q_val</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mesh_data</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tuple</span><span class="p"><span class="pre">[</span></span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">]</span></span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mu</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tensor</span></span></span><a class="reference internal" href="../_modules/emle/models/_emle_base.html#EMLEBase.get_static_energy"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.EMLEBase.get_static_energy" title="Link to this definition">¶</a></dt>
 <dd><p>Calculate the static electrostatic energy.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -574,6 +574,12 @@ only be loaded in a Python process that has loaded them.</p></li>
 <dd><p>Move all model parameters and buffers to CUDA memory.</p>
 </dd></dl>
 
+<dl class="py property">
+<dt class="sig sig-object py" id="emle.models.EMLE.cutoff">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">cutoff</span></span><a class="headerlink" href="#emle.models.EMLE.cutoff" title="Link to this definition">¶</a></dt>
+<dd><p>The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.</p>
+</dd></dl>
+
 <dl class="py method">
 <dt class="sig sig-object py" id="emle.models.EMLE.double">
 <span class="sig-name descname"><span class="pre">double</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_emle.html#EMLE.double"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.EMLE.double" title="Link to this definition">¶</a></dt>
@@ -647,6 +653,30 @@ Requires ‘cutoff’ to have been set when the model was created.</p></li>
 </dd></dl>
 
 <dl class="py method">
+<dt class="sig sig-object py" id="emle.models.EMLE.set_cutoff">
+<span class="sig-name descname"><span class="pre">set_cutoff</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">cutoff</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">switch_width</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_emle.html#EMLE.set_cutoff"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.EMLE.set_cutoff" title="Link to this definition">¶</a></dt>
+<dd><p>Set the QM/MM cutoff and, optionally, the width of the switching
+function. This should be called before the model is scripted.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>cutoff</strong> (<em>float</em>) – The QM/MM cutoff distance in Angstrom, or None for no cutoff.</p></li>
+<li><p><strong>switch_width</strong> (<em>float</em>) – The fraction of ‘cutoff’ over which the switching function (if
+requested) scales the MM charges smoothly to zero. If None, the
+current value is kept.</p></li>
+</ul>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="emle.models.EMLE.switch_width">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">switch_width</span></span><a class="headerlink" href="#emle.models.EMLE.switch_width" title="Link to this definition">¶</a></dt>
+<dd><p>The fraction of the cutoff over which the switching function is
+applied.</p>
+</dd></dl>
+
+<dl class="py method">
 <dt class="sig sig-object py" id="emle.models.EMLE.to">
 <span class="sig-name descname"><span class="pre">to</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_emle.html#EMLE.to"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.EMLE.to" title="Link to this definition">¶</a></dt>
 <dd><p>Performs Tensor dtype and/or device conversion on the model.</p>
@@ -656,7 +686,7 @@ Requires ‘cutoff’ to have been set when the model was created.</p></li>
 
 <dl class="py class">
 <dt class="sig sig-object py" id="emle.models.ANI2xEMLE">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">emle.models.</span></span><span class="sig-name descname"><span class="pre">ANI2xEMLE</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">emle_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">emle_method</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'electrostatic'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">alpha_mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'fixed'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mm_charges</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">model_index</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ani2x_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_ani.html#ANI2xEMLE"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.ANI2xEMLE" title="Link to this definition">¶</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">emle.models.</span></span><span class="sig-name descname"><span class="pre">ANI2xEMLE</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">emle_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">emle_method</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'electrostatic'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">alpha_mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'fixed'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mm_charges</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">model_index</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ani2x_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cutoff</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">switch_width</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.2</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dense_aev</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_fused_ops</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_ani.html#ANI2xEMLE"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.ANI2xEMLE" title="Link to this definition">¶</a></dt>
 <dd><p>Combined ANI2x and EMLE model. Predicts the in vacuo ANI2x energy along with
 static and induced EMLE energy components.</p>
 <p>Constructor.</p>
@@ -701,6 +731,24 @@ ensemble will be used.</p></li>
 <li><p><strong>ani2x_model</strong> (<em>torchani.models.ANI2x</em>) – An existing ANI2x model to use. If None, a new ANI2x model will be
 created. Please ensure that the model was created using
 periodic_table_index=True.</p></li>
+<li><p><strong>cutoff</strong> (<em>float</em>) – The QM/MM cutoff distance in Angstrom. This is only used when
+‘preprocess’ or ‘use_switching_function’ is requested when
+calling the forward method, in which case it is required. MM
+atoms further than this distance from the nearest QM atom will
+not contribute to the embedding.</p></li>
+<li><p><strong>switch_width</strong> (<em>float</em>) – The fraction of ‘cutoff’ over which the switching function (if
+requested) scales the MM charges smoothly to zero, i.e. the
+switching region is [(1 - switch_width) * cutoff, cutoff].</p></li>
+<li><p><strong>dense_aev</strong> (<em>bool</em>) – Whether to compute the AEVs with a dense implementation (all atom
+pairs and triples) instead of TorchANI, and evaluate the ANI2x
+networks with fixed shapes. This gives the same results and
+allows the model to be captured in a CUDA graph. See
+<a class="reference internal" href="#emle.models.EMLE" title="emle.models.EMLE"><code class="xref py py-class docutils literal notranslate"><span class="pre">emle.models.EMLE</span></code></a> for the limitations of the dense AEVs.</p></li>
+<li><p><strong>use_fused_ops</strong> (<em>bool</em>) – Whether to use the fused C++/CUDA operators (see emle._ops) for the
+QM/MM electrostatics and, on CUDA devices, the AEVs, and evaluate
+the ANI2x networks with fixed shapes. This gives the same results
+and allows the model to be captured in a CUDA graph. See
+<a class="reference internal" href="#emle.models.EMLE" title="emle.models.EMLE"><code class="xref py py-class docutils literal notranslate"><span class="pre">emle.models.EMLE</span></code></a> for the requirements.</p></li>
 <li><p><strong>device</strong> (<em>torch.device</em>) – The device on which to run the model.</p></li>
 <li><p><strong>dtype</strong> (<em>torch.dtype</em>) – The data type to use for the models floating point tensors.</p></li>
 </ul>
@@ -718,6 +766,12 @@ periodic_table_index=True.</p></li>
 <dd><p>Move all model parameters and buffers to CUDA memory.</p>
 </dd></dl>
 
+<dl class="py property">
+<dt class="sig sig-object py" id="emle.models.ANI2xEMLE.cutoff">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">cutoff</span></span><a class="headerlink" href="#emle.models.ANI2xEMLE.cutoff" title="Link to this definition">¶</a></dt>
+<dd><p>The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.</p>
+</dd></dl>
+
 <dl class="py method">
 <dt class="sig sig-object py" id="emle.models.ANI2xEMLE.double">
 <span class="sig-name descname"><span class="pre">double</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_ani.html#ANI2xEMLE.double"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.ANI2xEMLE.double" title="Link to this definition">¶</a></dt>
@@ -732,7 +786,7 @@ periodic_table_index=True.</p></li>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="emle.models.ANI2xEMLE.forward">
-<span class="sig-name descname"><span class="pre">forward</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">atomic_numbers</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_qm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cell</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">0</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tensor</span></span></span><a class="reference internal" href="../_modules/emle/models/_ani.html#ANI2xEMLE.forward"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.ANI2xEMLE.forward" title="Link to this definition">¶</a></dt>
+<span class="sig-name descname"><span class="pre">forward</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">atomic_numbers</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_qm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cell</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preprocess</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_switching_function</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tensor</span></span></span><a class="reference internal" href="../_modules/emle/models/_ani.html#ANI2xEMLE.forward"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.ANI2xEMLE.forward" title="Link to this definition">¶</a></dt>
 <dd><p>Compute the the ANI2x and static and induced EMLE energy components.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -743,6 +797,17 @@ periodic_table_index=True.</p></li>
 <li><p><strong>xyz_mm</strong> (<em>torch.Tensor</em><em> (</em><em>N_MM_ATOMS</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_MM_ATOMS</em><em>, </em><em>3</em><em>)</em>) – Positions of MM atoms in Angstrom.</p></li>
 <li><p><strong>cell</strong> (<em>torch.Tensor</em><em> (</em><em>3</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>3</em><em>, </em><em>3</em><em>)</em><em>, </em><em>optional</em>) – The simulation cell vectors in Angstrom.</p></li>
 <li><p><strong>qm_charge</strong> (<em>int</em><em> or </em><em>torch.Tensor</em><em> (</em><em>BATCH</em><em>,</em><em>)</em>) – The charge on the QM region.</p></li>
+<li><p><strong>preprocess</strong> (<em>bool</em>) – Whether to pre-process the input coordinates. This makes whole
+the QM region, re-images the MM atoms to their minimum image
+position with respect to the QM region centre, and applies a hard
+distance cutoff, zeroing the charges of MM atoms further than
+‘cutoff’ (set in the constructor) from the nearest QM atom. The
+processed coordinates are used by both the in vacuo and EMLE
+models. Requires ‘cutoff’ to have been set when the model was
+created.</p></li>
+<li><p><strong>use_switching_function</strong> (<em>bool</em>) – Whether to scale the MM charges using a smooth switching
+function. Requires ‘cutoff’ to have been set when the model was
+created.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
@@ -755,6 +820,30 @@ periodic_table_index=True.</p></li>
 </dd></dl>
 
 <dl class="py method">
+<dt class="sig sig-object py" id="emle.models.ANI2xEMLE.set_cutoff">
+<span class="sig-name descname"><span class="pre">set_cutoff</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">cutoff</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">switch_width</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_ani.html#ANI2xEMLE.set_cutoff"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.ANI2xEMLE.set_cutoff" title="Link to this definition">¶</a></dt>
+<dd><p>Set the QM/MM cutoff and, optionally, the width of the switching
+function. This should be called before the model is scripted.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>cutoff</strong> (<em>float</em>) – The QM/MM cutoff distance in Angstrom, or None for no cutoff.</p></li>
+<li><p><strong>switch_width</strong> (<em>float</em>) – The fraction of ‘cutoff’ over which the switching function (if
+requested) scales the MM charges smoothly to zero. If None, the
+current value is kept.</p></li>
+</ul>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="emle.models.ANI2xEMLE.switch_width">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">switch_width</span></span><a class="headerlink" href="#emle.models.ANI2xEMLE.switch_width" title="Link to this definition">¶</a></dt>
+<dd><p>The fraction of the cutoff over which the switching function is
+applied.</p>
+</dd></dl>
+
+<dl class="py method">
 <dt class="sig sig-object py" id="emle.models.ANI2xEMLE.to">
 <span class="sig-name descname"><span class="pre">to</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_ani.html#ANI2xEMLE.to"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.ANI2xEMLE.to" title="Link to this definition">¶</a></dt>
 <dd><p>Performs Tensor dtype and/or device conversion on the model.</p>
@@ -764,7 +853,7 @@ periodic_table_index=True.</p></li>
 
 <dl class="py class">
 <dt class="sig sig-object py" id="emle.models.MACEEMLE">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">emle.models.</span></span><span class="sig-name descname"><span class="pre">MACEEMLE</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">emle_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">emle_method</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'electrostatic'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">alpha_mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'fixed'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mm_charges</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mace_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLE"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLE" title="Link to this definition">¶</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">emle.models.</span></span><span class="sig-name descname"><span class="pre">MACEEMLE</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">emle_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">emle_method</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'electrostatic'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">alpha_mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'fixed'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mm_charges</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mace_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cutoff</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">switch_width</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.2</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dense_graph</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dense_aev</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_fused_ops</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLE"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLE" title="Link to this definition">¶</a></dt>
 <dd><p>Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with
 static and induced EMLE energy components.</p>
 <p>Constructor.</p>
@@ -810,6 +899,25 @@ To use a locally trained MACE model, provide the path to the model file.
 If None, the MACE-OFF23(S) model will be used by default.
 If more than one model is provided, only the energy from the first model will be returned
 in the forward pass, but the energy and forces from all models will be stored.</p></li>
+<li><p><strong>cutoff</strong> (<em>float</em>) – The QM/MM cutoff distance in Angstrom. This is only used when
+‘preprocess’ or ‘use_switching_function’ is requested when
+calling the forward method, in which case it is required. MM
+atoms further than this distance from the nearest QM atom will
+not contribute to the embedding.</p></li>
+<li><p><strong>switch_width</strong> (<em>float</em>) – The fraction of ‘cutoff’ over which the switching function (if
+requested) scales the MM charges smoothly to zero, i.e. the
+switching region is [(1 - switch_width) * cutoff, cutoff].</p></li>
+<li><p><strong>dense_graph</strong> (<em>bool</em>) – Whether to pass all pairs of QM atoms to the MACE model, rather
+than only those within its cutoff. This gives the same results,
+since MACE zeroes the contributions of pairs beyond its cutoff,
+and allows the model to be captured in a CUDA graph. Query by
+committee, i.e. passing more than one MACE model, isn’t supported
+in a CUDA graph.</p></li>
+<li><p><strong>dense_aev</strong> (<em>bool</em>) – Whether to compute the AEVs with a dense implementation (all atom
+pairs and triples), which allows the model to be captured in a
+CUDA graph. See <a class="reference internal" href="#emle.models.EMLE" title="emle.models.EMLE"><code class="xref py py-class docutils literal notranslate"><span class="pre">emle.models.EMLE</span></code></a> for the limitations.</p></li>
+<li><p><strong>use_fused_ops</strong> (<em>bool</em>) – Whether to use the fused C++/CUDA operators (see emle._ops) for the
+EMLE model. See <a class="reference internal" href="#emle.models.EMLE" title="emle.models.EMLE"><code class="xref py py-class docutils literal notranslate"><span class="pre">emle.models.EMLE</span></code></a> for the requirements.</p></li>
 <li><p><strong>device</strong> (<em>torch.device</em>) – The device on which to run the model.</p></li>
 <li><p><strong>dtype</strong> (<em>torch.dtype</em>) – The data type to use for the models floating point tensors.</p></li>
 </ul>
@@ -827,6 +935,12 @@ in the forward pass, but the energy and forces from all models will be stored.</
 <dd><p>Move all model parameters and buffers to CUDA memory.</p>
 </dd></dl>
 
+<dl class="py property">
+<dt class="sig sig-object py" id="emle.models.MACEEMLE.cutoff">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">cutoff</span></span><a class="headerlink" href="#emle.models.MACEEMLE.cutoff" title="Link to this definition">¶</a></dt>
+<dd><p>The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.</p>
+</dd></dl>
+
 <dl class="py method">
 <dt class="sig sig-object py" id="emle.models.MACEEMLE.double">
 <span class="sig-name descname"><span class="pre">double</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLE.double"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLE.double" title="Link to this definition">¶</a></dt>
@@ -841,7 +955,7 @@ in the forward pass, but the energy and forces from all models will be stored.</
 
 <dl class="py method">
 <dt class="sig sig-object py" id="emle.models.MACEEMLE.forward">
-<span class="sig-name descname"><span class="pre">forward</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">atomic_numbers</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_qm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cell</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">0</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tensor</span></span></span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLE.forward"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLE.forward" title="Link to this definition">¶</a></dt>
+<span class="sig-name descname"><span class="pre">forward</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">atomic_numbers</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_qm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cell</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preprocess</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_switching_function</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tensor</span></span></span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLE.forward"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLE.forward" title="Link to this definition">¶</a></dt>
 <dd><p>Compute the the MACE and static and induced EMLE energy components.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -852,6 +966,17 @@ in the forward pass, but the energy and forces from all models will be stored.</
 <li><p><strong>xyz_mm</strong> (<em>torch.Tensor</em><em> (</em><em>N_MM_ATOMS</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_MM_ATOMS</em><em>, </em><em>3</em><em>)</em>) – Positions of MM atoms in Angstrom.</p></li>
 <li><p><strong>cell</strong> (<em>torch.Tensor</em><em> (</em><em>3</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>3</em><em>, </em><em>3</em><em>)</em><em>, </em><em>optional</em>) – The simulation cell vectors in Angstrom.</p></li>
 <li><p><strong>qm_charge</strong> (<em>int</em>) – The charge on the QM region.</p></li>
+<li><p><strong>preprocess</strong> (<em>bool</em>) – Whether to pre-process the input coordinates. This makes whole
+the QM region, re-images the MM atoms to their minimum image
+position with respect to the QM region centre, and applies a hard
+distance cutoff, zeroing the charges of MM atoms further than
+‘cutoff’ (set in the constructor) from the nearest QM atom. The
+processed coordinates are used by both the in vacuo and EMLE
+models. Requires ‘cutoff’ to have been set when the model was
+created.</p></li>
+<li><p><strong>use_switching_function</strong> (<em>bool</em>) – Whether to scale the MM charges using a smooth switching
+function. Requires ‘cutoff’ to have been set when the model was
+created.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
@@ -864,11 +989,389 @@ in the forward pass, but the energy and forces from all models will be stored.</
 </dd></dl>
 
 <dl class="py method">
+<dt class="sig sig-object py" id="emle.models.MACEEMLE.set_cutoff">
+<span class="sig-name descname"><span class="pre">set_cutoff</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">cutoff</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">switch_width</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLE.set_cutoff"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLE.set_cutoff" title="Link to this definition">¶</a></dt>
+<dd><p>Set the QM/MM cutoff and, optionally, the width of the switching
+function. This should be called before the model is scripted.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>cutoff</strong> (<em>float</em>) – The QM/MM cutoff distance in Angstrom, or None for no cutoff.</p></li>
+<li><p><strong>switch_width</strong> (<em>float</em>) – The fraction of ‘cutoff’ over which the switching function (if
+requested) scales the MM charges smoothly to zero. If None, the
+current value is kept.</p></li>
+</ul>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="emle.models.MACEEMLE.switch_width">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">switch_width</span></span><a class="headerlink" href="#emle.models.MACEEMLE.switch_width" title="Link to this definition">¶</a></dt>
+<dd><p>The fraction of the cutoff over which the switching function is
+applied.</p>
+</dd></dl>
+
+<dl class="py method">
 <dt class="sig sig-object py" id="emle.models.MACEEMLE.to">
 <span class="sig-name descname"><span class="pre">to</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLE.to"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLE.to" title="Link to this definition">¶</a></dt>
 <dd><p>Performs Tensor dtype and/or device conversion on the model.</p>
 </dd></dl>
 
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">emle.models.</span></span><span class="sig-name descname"><span class="pre">MACEEMLEJoint</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">emle_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">emle_method</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'electrostatic'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mm_charges</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mace_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_dipoles</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cutoff</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">switch_width</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.2</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dense_graph</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_fused_ops</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLEJoint"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLEJoint" title="Link to this definition">¶</a></dt>
+<dd><p>Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with
+static and induced EMLE energy components from a single MACE EqGNN.</p>
+<p>Constructor.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>emle_model</strong> (<em>str</em>) – Path to a custom EMLE model parameter file. If None, the default
+model will be used.</p></li>
+<li><p><strong>emle_method</strong> (<em>str</em>) – <dl class="simple">
+<dt>The desired embedding method. Options are:</dt><dd><dl class="simple">
+<dt>”electrostatic”:</dt><dd><p>Full ML electrostatic embedding.</p>
+</dd>
+<dt>”mechanical”:</dt><dd><p>ML predicted charges for the core, but zero valence charge.</p>
+</dd>
+<dt>”nonpol”:</dt><dd><p>Non-polarisable ML embedding. Here the induced component of
+the potential is zeroed.</p>
+</dd>
+<dt>”mm”:</dt><dd><p>MM charges are used for the core charge and valence charges
+are set to zero.</p>
+</dd>
+</dl>
+</dd>
+</dl>
+</p></li>
+<li><p><strong>mm_charges</strong> (<em>List</em><em>[</em><em>float</em><em>]</em><em>, </em><em>Tuple</em><em>[</em><em>Float</em><em>]</em><em>, </em><em>numpy.ndarray</em><em>, </em><em>torch.Tensor</em>) – List of MM charges for atoms in the QM region in units of mod
+electron charge. This is required if the ‘mm’ method is specified.</p></li>
+<li><p><strong>qm_charge</strong> (<em>int</em>) – The charge on the QM region. This can also be passed when calling
+the forward method. The non-default value will take precendence.</p></li>
+<li><p><strong>mace_model</strong> (<em>List</em><em>[</em><em>str</em><em>]</em><em>, </em><em>Tuple</em><em>[</em><em>str</em><em>]</em><em>, </em><em>str</em>) – Name of the MACE model(s) to use.
+Available pre-trained models are ‘mace-off23-small’, ‘mace-off23-medium’, ‘mace-off23-large’.
+To use a locally trained MACE model, provide the path to the model file.
+If None, the MACE-OFF23(S) model will be used by default.
+If more than one model is provided, only the energy from the first model will be returned
+in the forward pass, but the energy and forces from all models will be stored.</p></li>
+<li><p><strong>use_dipoles</strong> (<em>bool</em>) – Whether to include the MACE-predicted atomic dipoles ‘mu’ in the
+static electrostatic energy. When True, ‘mu’ is passed to EMLE as
+part of the external parameters. The calculator only permits this
+flag with the ‘emle-mace’ backend.</p></li>
+<li><p><strong>cutoff</strong> (<em>float</em>) – The QM/MM cutoff distance in Angstrom. This is only used when
+‘preprocess’ or ‘use_switching_function’ is requested when
+calling the forward method, in which case it is required. MM
+atoms further than this distance from the nearest QM atom will
+not contribute to the embedding.</p></li>
+<li><p><strong>switch_width</strong> (<em>float</em>) – The fraction of ‘cutoff’ over which the switching function (if
+requested) scales the MM charges smoothly to zero, i.e. the
+switching region is [(1 - switch_width) * cutoff, cutoff].</p></li>
+<li><p><strong>dense_graph</strong> (<em>bool</em>) – Whether to pass all pairs of QM atoms to the MACE model, rather
+than only those within its cutoff. This gives the same results,
+since MACE zeroes the contributions of pairs beyond its cutoff,
+and allows the model to be captured in a CUDA graph. Query by
+committee, i.e. passing more than one MACE model, isn’t supported
+in a CUDA graph.</p></li>
+<li><p><strong>use_fused_ops</strong> (<em>bool</em>) – Whether to use the fused C++/CUDA operators (see emle._ops) for the
+EMLE model. See <a class="reference internal" href="#emle.models.EMLE" title="emle.models.EMLE"><code class="xref py py-class docutils literal notranslate"><span class="pre">emle.models.EMLE</span></code></a> for the requirements.</p></li>
+<li><p><strong>device</strong> (<em>torch.device</em>) – The device on which to run the model.</p></li>
+<li><p><strong>dtype</strong> (<em>torch.dtype</em>) – The data type to use for the models floating point tensors.</p></li>
+</ul>
+</dd>
+</dl>
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint.cpu">
+<span class="sig-name descname"><span class="pre">cpu</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLEJoint.cpu"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLEJoint.cpu" title="Link to this definition">¶</a></dt>
+<dd><p>Move all model parameters and buffers to CPU memory.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint.cuda">
+<span class="sig-name descname"><span class="pre">cuda</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLEJoint.cuda"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLEJoint.cuda" title="Link to this definition">¶</a></dt>
+<dd><p>Move all model parameters and buffers to CUDA memory.</p>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint.cutoff">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">cutoff</span></span><a class="headerlink" href="#emle.models.MACEEMLEJoint.cutoff" title="Link to this definition">¶</a></dt>
+<dd><p>The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint.double">
+<span class="sig-name descname"><span class="pre">double</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLEJoint.double"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLEJoint.double" title="Link to this definition">¶</a></dt>
+<dd><p>Cast all floating point model parameters and buffers to float64 precision.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint.float">
+<span class="sig-name descname"><span class="pre">float</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLEJoint.float"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLEJoint.float" title="Link to this definition">¶</a></dt>
+<dd><p>Cast all floating point model parameters and buffers to float32 precision.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint.forward">
+<span class="sig-name descname"><span class="pre">forward</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">atomic_numbers</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_qm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cell</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preprocess</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_switching_function</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tensor</span></span></span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLEJoint.forward"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLEJoint.forward" title="Link to this definition">¶</a></dt>
+<dd><p>Compute the MACE and static and induced EMLE energy components.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>atomic_numbers</strong> (<em>torch.Tensor</em><em> (</em><em>N_QM_ATOMS</em><em>,</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_QM_ATOMS</em><em>)</em>) – Atomic numbers of QM atoms.</p></li>
+<li><p><strong>charges_mm</strong> (<em>torch.Tensor</em><em> (</em><em>max_mm_atoms</em><em>,</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>max_mm_atoms</em><em>)</em>) – MM point charges in atomic units.</p></li>
+<li><p><strong>xyz_qm</strong> (<em>torch.Tensor</em><em> (</em><em>N_QM_ATOMS</em><em>, </em><em>3</em><em>)</em><em>, or </em><em>(</em><em>BATCH</em><em>, </em><em>N_QM_ATOMS</em><em>, </em><em>3</em><em>)</em>) – Positions of QM atoms in Angstrom.</p></li>
+<li><p><strong>xyz_mm</strong> (<em>torch.Tensor</em><em> (</em><em>N_MM_ATOMS</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_MM_ATOMS</em><em>, </em><em>3</em><em>)</em>) – Positions of MM atoms in Angstrom.</p></li>
+<li><p><strong>cell</strong> (<em>torch.Tensor</em><em> (</em><em>3</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>3</em><em>, </em><em>3</em><em>)</em><em>, </em><em>optional</em>) – The simulation cell vectors in Angstrom.</p></li>
+<li><p><strong>qm_charge</strong> (<em>int</em>) – The charge on the QM region.</p></li>
+<li><p><strong>preprocess</strong> (<em>bool</em>) – Whether to pre-process the input coordinates. This makes whole
+the QM region, re-images the MM atoms to their minimum image
+position with respect to the QM region centre, and applies a hard
+distance cutoff, zeroing the charges of MM atoms further than
+‘cutoff’ (set in the constructor) from the nearest QM atom. The
+processed coordinates are used by both the in vacuo and EMLE
+models. Requires ‘cutoff’ to have been set when the model was
+created.</p></li>
+<li><p><strong>use_switching_function</strong> (<em>bool</em>) – Whether to scale the MM charges using a smooth switching
+function. Requires ‘cutoff’ to have been set when the model was
+created.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p><strong>result</strong> – The MACE and static and induced EMLE energy components in Hartree.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>torch.Tensor (3,) or (3, BATCH)</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint.reset_emle">
+<span class="sig-name descname"><span class="pre">reset_emle</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">None</span></span></span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLEJoint.reset_emle"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLEJoint.reset_emle" title="Link to this definition">¶</a></dt>
+<dd><p>Clear the per-frame EMLE output buffers.</p>
+<p>Called at the start of each forward() so emle_values exposes only the
+quantities produced by the current call (one tensor per batch element,
+per key). The calculator reads these values to write QM xyz trajectory
+frames; see emle/calculator.py.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint.set_cutoff">
+<span class="sig-name descname"><span class="pre">set_cutoff</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">cutoff</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">switch_width</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLEJoint.set_cutoff"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLEJoint.set_cutoff" title="Link to this definition">¶</a></dt>
+<dd><p>Set the QM/MM cutoff and, optionally, the width of the switching
+function. This should be called before the model is scripted.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>cutoff</strong> (<em>float</em>) – The QM/MM cutoff distance in Angstrom, or None for no cutoff.</p></li>
+<li><p><strong>switch_width</strong> (<em>float</em>) – The fraction of ‘cutoff’ over which the switching function (if
+requested) scales the MM charges smoothly to zero. If None, the
+current value is kept.</p></li>
+</ul>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint.switch_width">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">switch_width</span></span><a class="headerlink" href="#emle.models.MACEEMLEJoint.switch_width" title="Link to this definition">¶</a></dt>
+<dd><p>The fraction of the cutoff over which the switching function is
+applied.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.MACEEMLEJoint.to">
+<span class="sig-name descname"><span class="pre">to</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_mace.html#MACEEMLEJoint.to"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.MACEEMLEJoint.to" title="Link to this definition">¶</a></dt>
+<dd><p>Performs Tensor dtype and/or device conversion on the model.</p>
+</dd></dl>
+
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="emle.models.DeePMDEMLE">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">emle.models.</span></span><span class="sig-name descname"><span class="pre">DeePMDEMLE</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">emle_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">emle_method</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'electrostatic'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">alpha_mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'fixed'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mm_charges</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">deepmd_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cutoff</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">switch_width</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.2</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_deepmd.html#DeePMDEMLE"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.DeePMDEMLE" title="Link to this definition">¶</a></dt>
+<dd><p>Combined DeePMD and EMLE model. Predicts the in vacuo DeePMD energy along
+with the static and induced EMLE energy components.</p>
+<p>Only DeePMD-kit v3 PyTorch-backend models (saved as TorchScript <code class="docutils literal notranslate"><span class="pre">.pth</span></code>
+files via <code class="docutils literal notranslate"><span class="pre">dp</span> <span class="pre">--pt</span> <span class="pre">freeze</span></code>) are supported, since the in-vacuo model is
+embedded as a submodule of a TorchScript-scripted composite. TensorFlow
+<code class="docutils literal notranslate"><span class="pre">.pb</span></code> models cannot be embedded this way and must be used through the
+runtime DeePMD backend (<code class="docutils literal notranslate"><span class="pre">emle._backends.DeePMD</span></code>).</p>
+<p>Constructor.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>emle_model</strong> (<em>str</em>) – Path to a custom EMLE model parameter file. If None, then the
+default model for the specified ‘alpha_mode’ will be used.</p></li>
+<li><p><strong>emle_method</strong> (<em>str</em>) – The desired embedding method. See <a class="reference internal" href="#emle.models.EMLE" title="emle.models.EMLE"><code class="xref py py-class docutils literal notranslate"><span class="pre">emle.models.EMLE</span></code></a>.</p></li>
+<li><p><strong>alpha_mode</strong> (<em>str</em>) – How atomic polarizabilities are calculated. See
+<a class="reference internal" href="#emle.models.EMLE" title="emle.models.EMLE"><code class="xref py py-class docutils literal notranslate"><span class="pre">emle.models.EMLE</span></code></a>.</p></li>
+<li><p><strong>mm_charges</strong> (<em>List</em><em>[</em><em>float</em><em>]</em><em>, </em><em>Tuple</em><em>[</em><em>Float</em><em>]</em><em>, </em><em>numpy.ndarray</em><em>, </em><em>torch.Tensor</em>) – List of MM charges for atoms in the QM region in units of mod
+electron charge. Required when <code class="docutils literal notranslate"><span class="pre">emle_method=&quot;mm&quot;</span></code>.</p></li>
+<li><p><strong>qm_charge</strong> (<em>int</em>) – The charge on the QM region. Can also be passed via the forward
+method; the non-default value takes precedence.</p></li>
+<li><p><strong>deepmd_model</strong> (<em>str</em><em> or </em><em>list/tuple</em><em> of </em><em>str</em>) – Path to a DeePMD-kit v3 PyTorch-backend <code class="docutils literal notranslate"><span class="pre">.pth</span></code> (TorchScript)
+model file. <code class="docutils literal notranslate"><span class="pre">.pb</span></code> (TensorFlow) models are not supported by this
+wrapper; use the runtime DeePMD backend instead. If a list (or
+tuple) of paths is given, the first one is used for the returned
+in-vacuo energy and the full ensemble drives query-by-committee
+force/energy deviation monitoring (exposed as <code class="docutils literal notranslate"><span class="pre">_E_vac_qbc</span></code> /
+<code class="docutils literal notranslate"><span class="pre">_grads_qbc</span></code>).</p></li>
+<li><p><strong>cutoff</strong> (<em>float</em>) – The QM/MM cutoff distance in Angstrom. This is only used when
+‘preprocess’ or ‘use_switching_function’ is requested when
+calling the forward method, in which case it is required. MM
+atoms further than this distance from the nearest QM atom will
+not contribute to the embedding.</p></li>
+<li><p><strong>switch_width</strong> (<em>float</em>) – The fraction of ‘cutoff’ over which the switching function (if
+requested) scales the MM charges smoothly to zero, i.e. the
+switching region is [(1 - switch_width) * cutoff, cutoff].</p></li>
+<li><p><strong>device</strong> (<em>torch.device</em>) – The device on which to run the model.</p></li>
+<li><p><strong>dtype</strong> (<em>torch.dtype</em>) – The data type to use for the model’s floating-point tensors.</p></li>
+</ul>
+</dd>
+</dl>
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.DeePMDEMLE.cpu">
+<span class="sig-name descname"><span class="pre">cpu</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_deepmd.html#DeePMDEMLE.cpu"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.DeePMDEMLE.cpu" title="Link to this definition">¶</a></dt>
+<dd><p>Move all model parameters and buffers to CPU memory.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.DeePMDEMLE.cuda">
+<span class="sig-name descname"><span class="pre">cuda</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_deepmd.html#DeePMDEMLE.cuda"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.DeePMDEMLE.cuda" title="Link to this definition">¶</a></dt>
+<dd><p>Move all model parameters and buffers to CUDA memory.</p>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="emle.models.DeePMDEMLE.cutoff">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">cutoff</span></span><a class="headerlink" href="#emle.models.DeePMDEMLE.cutoff" title="Link to this definition">¶</a></dt>
+<dd><p>The QM/MM cutoff distance in Angstrom, or None if there is no cutoff.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.DeePMDEMLE.double">
+<span class="sig-name descname"><span class="pre">double</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_deepmd.html#DeePMDEMLE.double"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.DeePMDEMLE.double" title="Link to this definition">¶</a></dt>
+<dd><p>Cast all floating point model parameters and buffers to float64.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.DeePMDEMLE.float">
+<span class="sig-name descname"><span class="pre">float</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_deepmd.html#DeePMDEMLE.float"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.DeePMDEMLE.float" title="Link to this definition">¶</a></dt>
+<dd><p>Cast all floating point model parameters and buffers to float32.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.DeePMDEMLE.forward">
+<span class="sig-name descname"><span class="pre">forward</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">atomic_numbers</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_qm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cell</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qm_charge</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preprocess</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_switching_function</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tensor</span></span></span><a class="reference internal" href="../_modules/emle/models/_deepmd.html#DeePMDEMLE.forward"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.DeePMDEMLE.forward" title="Link to this definition">¶</a></dt>
+<dd><p>Compute the DeePMD in-vacuo energy together with the static and
+induced EMLE energy components.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>atomic_numbers</strong> (<em>torch.Tensor</em><em> (</em><em>N_QM_ATOMS</em><em>,</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_QM_ATOMS</em><em>)</em>) – Atomic numbers of QM atoms.</p></li>
+<li><p><strong>charges_mm</strong> (<em>torch.Tensor</em><em> (</em><em>max_mm_atoms</em><em>,</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>max_mm_atoms</em><em>)</em>) – MM point charges in atomic units.</p></li>
+<li><p><strong>xyz_qm</strong> (<em>torch.Tensor</em><em> (</em><em>N_QM_ATOMS</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_QM_ATOMS</em><em>, </em><em>3</em><em>)</em>) – Positions of QM atoms in Angstrom.</p></li>
+<li><p><strong>xyz_mm</strong> (<em>torch.Tensor</em><em> (</em><em>N_MM_ATOMS</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_MM_ATOMS</em><em>, </em><em>3</em><em>)</em>) – Positions of MM atoms in Angstrom.</p></li>
+<li><p><strong>cell</strong> (<em>torch.Tensor</em><em> (</em><em>3</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>3</em><em>, </em><em>3</em><em>)</em><em>, </em><em>optional</em>) – The simulation cell vectors in Angstrom.</p></li>
+<li><p><strong>qm_charge</strong> (<em>int</em>) – The charge on the QM region.</p></li>
+<li><p><strong>preprocess</strong> (<em>bool</em>) – Whether to pre-process the input coordinates. This makes whole
+the QM region, re-images the MM atoms to their minimum image
+position with respect to the QM region centre, and applies a hard
+distance cutoff, zeroing the charges of MM atoms further than
+‘cutoff’ (set in the constructor) from the nearest QM atom. The
+processed coordinates are used by both the in vacuo and EMLE
+models. Requires ‘cutoff’ to have been set when the model was
+created.</p></li>
+<li><p><strong>use_switching_function</strong> (<em>bool</em>) – Whether to scale the MM charges using a smooth switching
+function. Requires ‘cutoff’ to have been set when the model was
+created.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p><strong>result</strong> – The DeePMD and static and induced EMLE energy components in
+Hartree.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>torch.Tensor (3,) or (3, BATCH)</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.DeePMDEMLE.set_cutoff">
+<span class="sig-name descname"><span class="pre">set_cutoff</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">cutoff</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">switch_width</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_deepmd.html#DeePMDEMLE.set_cutoff"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.DeePMDEMLE.set_cutoff" title="Link to this definition">¶</a></dt>
+<dd><p>Set the QM/MM cutoff and, optionally, the width of the switching
+function. This should be called before the model is scripted.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>cutoff</strong> (<em>float</em>) – The QM/MM cutoff distance in Angstrom, or None for no cutoff.</p></li>
+<li><p><strong>switch_width</strong> (<em>float</em>) – The fraction of ‘cutoff’ over which the switching function (if
+requested) scales the MM charges smoothly to zero. If None, the
+current value is kept.</p></li>
+</ul>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="emle.models.DeePMDEMLE.switch_width">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">switch_width</span></span><a class="headerlink" href="#emle.models.DeePMDEMLE.switch_width" title="Link to this definition">¶</a></dt>
+<dd><p>The fraction of the cutoff over which the switching function is
+applied.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="emle.models.DeePMDEMLE.to">
+<span class="sig-name descname"><span class="pre">to</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/emle/models/_deepmd.html#DeePMDEMLE.to"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.DeePMDEMLE.to" title="Link to this definition">¶</a></dt>
+<dd><p>Performs Tensor dtype and/or device conversion on the model.</p>
+</dd></dl>
+
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="emle.models.preprocess">
+<span class="sig-prename descclassname"><span class="pre">emle.models.</span></span><span class="sig-name descname"><span class="pre">preprocess</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">atomic_numbers</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">charges_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_qm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">xyz_mm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cell</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Tensor</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cutoff</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">float</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">switch_width</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">float</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">0.2</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_switching_function</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Tuple</span><span class="p"><span class="pre">[</span></span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">Tensor</span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="../_modules/emle/models/_utils.html#preprocess"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#emle.models.preprocess" title="Link to this definition">¶</a></dt>
+<dd><p>Pre-process the coordinates and charges, as done by the EMLE models
+when called with ‘preprocess=True’.</p>
+<p>This makes the QM region whole, re-images the MM atoms to their minimum
+image position with respect to the QM region centre (both skipped if
+‘cell’ is None), zeroes the charges of MM atoms further than ‘cutoff’
+from the nearest QM atom and, optionally, scales the remaining charges
+with a switching function. All QM atoms passed in, including any link
+atoms, are used for the centre and the cutoff. The result can be passed
+to any EMLE model called with ‘preprocess=False’ and
+‘use_switching_function=False’. This function can be captured in a CUDA
+graph.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>atomic_numbers</strong> (<em>torch.Tensor</em><em> (</em><em>N_QM_ATOMS</em><em>,</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_QM_ATOMS</em><em>)</em>) – Atomic numbers of the QM atoms. Padding atoms are indicated using
+a value of zero or less.</p></li>
+<li><p><strong>charges_mm</strong> (<em>torch.Tensor</em><em> (</em><em>N_MM_ATOMS</em><em>,</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_MM_ATOMS</em><em>)</em>) – MM point charges in atomic units.</p></li>
+<li><p><strong>xyz_qm</strong> (<em>torch.Tensor</em><em> (</em><em>N_QM_ATOMS</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_QM_ATOMS</em><em>, </em><em>3</em><em>)</em>) – Positions of the QM atoms in Angstrom.</p></li>
+<li><p><strong>xyz_mm</strong> (<em>torch.Tensor</em><em> (</em><em>N_MM_ATOMS</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>N_MM_ATOMS</em><em>, </em><em>3</em><em>)</em>) – Positions of the MM atoms in Angstrom.</p></li>
+<li><p><strong>cell</strong> (<em>Optional</em><em>[</em><em>torch.Tensor</em><em>] </em><em>(</em><em>3</em><em>, </em><em>3</em><em>) or </em><em>(</em><em>BATCH</em><em>, </em><em>3</em><em>, </em><em>3</em><em>)</em>) – The simulation cell vectors in Angstrom, or None for non-periodic
+systems.</p></li>
+<li><p><strong>cutoff</strong> (<em>float</em>) – The QM/MM cutoff distance in Angstrom.</p></li>
+<li><p><strong>switch_width</strong> (<em>float</em>) – The fraction of ‘cutoff’ over which the switching function is
+applied, i.e. the switching region is [(1 - switch_width) * cutoff,
+cutoff].</p></li>
+<li><p><strong>use_switching_function</strong> (<em>bool</em>) – Whether to scale the MM charges using the switching function.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p><ul class="simple">
+<li><p><strong>xyz_qm</strong> (<em>torch.Tensor (N_QM_ATOMS, 3) or (BATCH, N_QM_ATOMS, 3)</em>) – The unwrapped positions of the QM atoms.</p></li>
+<li><p><strong>xyz_mm</strong> (<em>torch.Tensor (N_MM_ATOMS, 3) or (BATCH, N_MM_ATOMS, 3)</em>) – The re-imaged positions of the MM atoms.</p></li>
+<li><p><strong>charges_mm</strong> (<em>torch.Tensor (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)</em>) – The MM charges, zeroed beyond the cutoff and optionally scaled by
+the switching function.</p></li>
+</ul>
+</p>
+</dd>
+</dl>
 </dd></dl>
 
 </section>
@@ -904,7 +1407,7 @@ in the forward pass, but the energy and forces from all models will be stored.</
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             
@@ -949,30 +1452,65 @@ in the forward pass, but the energy and forces from all models will be stored.</
 <li><a class="reference internal" href="#emle.models.EMLE"><code class="docutils literal notranslate"><span class="pre">EMLE</span></code></a><ul>
 <li><a class="reference internal" href="#emle.models.EMLE.cpu"><code class="docutils literal notranslate"><span class="pre">EMLE.cpu()</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.EMLE.cuda"><code class="docutils literal notranslate"><span class="pre">EMLE.cuda()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.EMLE.cutoff"><code class="docutils literal notranslate"><span class="pre">EMLE.cutoff</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.EMLE.double"><code class="docutils literal notranslate"><span class="pre">EMLE.double()</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.EMLE.float"><code class="docutils literal notranslate"><span class="pre">EMLE.float()</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.EMLE.forward"><code class="docutils literal notranslate"><span class="pre">EMLE.forward()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.EMLE.set_cutoff"><code class="docutils literal notranslate"><span class="pre">EMLE.set_cutoff()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.EMLE.switch_width"><code class="docutils literal notranslate"><span class="pre">EMLE.switch_width</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.EMLE.to"><code class="docutils literal notranslate"><span class="pre">EMLE.to()</span></code></a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#emle.models.ANI2xEMLE"><code class="docutils literal notranslate"><span class="pre">ANI2xEMLE</span></code></a><ul>
 <li><a class="reference internal" href="#emle.models.ANI2xEMLE.cpu"><code class="docutils literal notranslate"><span class="pre">ANI2xEMLE.cpu()</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.ANI2xEMLE.cuda"><code class="docutils literal notranslate"><span class="pre">ANI2xEMLE.cuda()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.ANI2xEMLE.cutoff"><code class="docutils literal notranslate"><span class="pre">ANI2xEMLE.cutoff</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.ANI2xEMLE.double"><code class="docutils literal notranslate"><span class="pre">ANI2xEMLE.double()</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.ANI2xEMLE.float"><code class="docutils literal notranslate"><span class="pre">ANI2xEMLE.float()</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.ANI2xEMLE.forward"><code class="docutils literal notranslate"><span class="pre">ANI2xEMLE.forward()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.ANI2xEMLE.set_cutoff"><code class="docutils literal notranslate"><span class="pre">ANI2xEMLE.set_cutoff()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.ANI2xEMLE.switch_width"><code class="docutils literal notranslate"><span class="pre">ANI2xEMLE.switch_width</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.ANI2xEMLE.to"><code class="docutils literal notranslate"><span class="pre">ANI2xEMLE.to()</span></code></a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#emle.models.MACEEMLE"><code class="docutils literal notranslate"><span class="pre">MACEEMLE</span></code></a><ul>
 <li><a class="reference internal" href="#emle.models.MACEEMLE.cpu"><code class="docutils literal notranslate"><span class="pre">MACEEMLE.cpu()</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.MACEEMLE.cuda"><code class="docutils literal notranslate"><span class="pre">MACEEMLE.cuda()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLE.cutoff"><code class="docutils literal notranslate"><span class="pre">MACEEMLE.cutoff</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.MACEEMLE.double"><code class="docutils literal notranslate"><span class="pre">MACEEMLE.double()</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.MACEEMLE.float"><code class="docutils literal notranslate"><span class="pre">MACEEMLE.float()</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.MACEEMLE.forward"><code class="docutils literal notranslate"><span class="pre">MACEEMLE.forward()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLE.set_cutoff"><code class="docutils literal notranslate"><span class="pre">MACEEMLE.set_cutoff()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLE.switch_width"><code class="docutils literal notranslate"><span class="pre">MACEEMLE.switch_width</span></code></a></li>
 <li><a class="reference internal" href="#emle.models.MACEEMLE.to"><code class="docutils literal notranslate"><span class="pre">MACEEMLE.to()</span></code></a></li>
 </ul>
 </li>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint</span></code></a><ul>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint.cpu"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint.cpu()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint.cuda"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint.cuda()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint.cutoff"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint.cutoff</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint.double"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint.double()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint.float"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint.float()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint.forward"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint.forward()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint.reset_emle"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint.reset_emle()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint.set_cutoff"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint.set_cutoff()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint.switch_width"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint.switch_width</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.MACEEMLEJoint.to"><code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint.to()</span></code></a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#emle.models.DeePMDEMLE"><code class="docutils literal notranslate"><span class="pre">DeePMDEMLE</span></code></a><ul>
+<li><a class="reference internal" href="#emle.models.DeePMDEMLE.cpu"><code class="docutils literal notranslate"><span class="pre">DeePMDEMLE.cpu()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.DeePMDEMLE.cuda"><code class="docutils literal notranslate"><span class="pre">DeePMDEMLE.cuda()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.DeePMDEMLE.cutoff"><code class="docutils literal notranslate"><span class="pre">DeePMDEMLE.cutoff</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.DeePMDEMLE.double"><code class="docutils literal notranslate"><span class="pre">DeePMDEMLE.double()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.DeePMDEMLE.float"><code class="docutils literal notranslate"><span class="pre">DeePMDEMLE.float()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.DeePMDEMLE.forward"><code class="docutils literal notranslate"><span class="pre">DeePMDEMLE.forward()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.DeePMDEMLE.set_cutoff"><code class="docutils literal notranslate"><span class="pre">DeePMDEMLE.set_cutoff()</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.DeePMDEMLE.switch_width"><code class="docutils literal notranslate"><span class="pre">DeePMDEMLE.switch_width</span></code></a></li>
+<li><a class="reference internal" href="#emle.models.DeePMDEMLE.to"><code class="docutils literal notranslate"><span class="pre">DeePMDEMLE.to()</span></code></a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#emle.models.preprocess"><code class="docutils literal notranslate"><span class="pre">preprocess()</span></code></a></li>
 </ul>
 </li>
 </ul>

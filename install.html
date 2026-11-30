@@ -201,6 +201,9 @@
 <li class="toctree-l1"><a class="reference internal" href="dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -210,6 +213,7 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="api/index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="api/index_models.html">emle.models</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_calculator.html">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_train.html">emle.train</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_backends.html">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_analyzer.html">emle._analyzer</a></li>
@@ -305,11 +309,15 @@ pixi<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </
 pixi<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>sire<span class="w">    </span><span class="c1"># adds the OpenMM/Sire integration</span>
 pixi<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>full<span class="w">    </span><span class="c1"># deepmd + xtb + ambertools + mace + sire combined</span>
 pixi<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>cuda<span class="w">    </span><span class="c1"># adds the CUDA compiler for the fused operators (Linux)</span>
+pixi<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>mace-cuda<span class="w">  </span><span class="c1"># mace + cuda combined (Linux)</span>
 </pre></div>
 </div>
 <p>Then run commands inside an environment with <code class="docutils literal notranslate"><span class="pre">pixi</span> <span class="pre">run</span> <span class="pre">-e</span> <span class="pre">&lt;name&gt;</span> <span class="pre">&lt;command&gt;</span></code>,
 or activate one with <code class="docutils literal notranslate"><span class="pre">pixi</span> <span class="pre">shell</span> <span class="pre">-e</span> <span class="pre">&lt;name&gt;</span></code>. (Omit <code class="docutils literal notranslate"><span class="pre">-e</span> <span class="pre">&lt;name&gt;</span></code> to use the
 <code class="docutils literal notranslate"><span class="pre">default</span></code> environment.)</p>
+<p>Pixi solves all of the environments together, so on a machine without an
+NVIDIA GPU, set <code class="docutils literal notranslate"><span class="pre">CONDA_OVERRIDE_CUDA=12</span></code> to allow the CUDA environments to
+be solved, e.g. <code class="docutils literal notranslate"><span class="pre">CONDA_OVERRIDE_CUDA=12</span> <span class="pre">pixi</span> <span class="pre">install</span></code>.</p>
 <p>AIMNet2 is not included in <code class="docutils literal notranslate"><span class="pre">full</span></code>. It can be added to an existing environment
 with pip, e.g. <code class="docutils literal notranslate"><span class="pre">pixi</span> <span class="pre">run</span> <span class="pre">-e</span> <span class="pre">full</span> <span class="pre">python</span> <span class="pre">-m</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">aimnet</span></code>.</p>
 <p>Alternatively, you can create a plain conda environment with the minimal
@@ -328,8 +336,10 @@ your host system. (This doesn’t come with <code class="docutils literal notran
 </section>
 <section id="fused-operators">
 <h2>Fused operators<a class="headerlink" href="#fused-operators" title="Link to this heading">¶</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">EMLE(use_fused_ops=True)</span></code> uses optional fused C++/CUDA operators for the
-QM/MM electrostatics and the AEVs. By default they are compiled the first
+<p>The <code class="docutils literal notranslate"><span class="pre">use_fused_ops=True</span></code> option of <code class="docutils literal notranslate"><span class="pre">EMLE</span></code>, <code class="docutils literal notranslate"><span class="pre">ANI2xEMLE</span></code>, <code class="docutils literal notranslate"><span class="pre">MACEEMLE</span></code>
+and <code class="docutils literal notranslate"><span class="pre">MACEEMLEJoint</span></code> uses optional fused C++/CUDA operators for the QM/MM
+electrostatics and, on GPUs, the AEVs. They give the same results, are
+faster and use much less memory. By default they are compiled the first
 time they are used, which requires a C++ compiler, <code class="docutils literal notranslate"><span class="pre">ninja</span></code> and, for GPUs,
 a CUDA compiler with the same CUDA version as PyTorch, which is printed by
 <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-c</span> <span class="pre">&quot;import</span> <span class="pre">torch;</span> <span class="pre">print(torch.version.cuda)&quot;</span></code>. With <code class="docutils literal notranslate"><span class="pre">conda-forge</span></code>,
@@ -338,7 +348,7 @@ e.g. for CUDA 12.9:</p>
 <span class="nb">export</span><span class="w"> </span><span class="nv">CUDA_HOME</span><span class="o">=</span><span class="nv">$CONDA_PREFIX</span>
 </pre></div>
 </div>
-<p>(The <code class="docutils literal notranslate"><span class="pre">cuda</span></code> pixi environment sets this up.) With a pip installed PyTorch,
+<p>(The <code class="docutils literal notranslate"><span class="pre">cuda</span></code> and <code class="docutils literal notranslate"><span class="pre">mace-cuda</span></code> pixi environments set this up.) With a pip installed PyTorch,
 install <code class="docutils literal notranslate"><span class="pre">ninja</span></code> with pip, and use the system C++ compiler and a CUDA
 toolkit from NVIDIA with the same CUDA version as the PyTorch wheel, setting
 <code class="docutils literal notranslate"><span class="pre">CUDA_HOME</span></code> to its location.</p>
@@ -346,7 +356,10 @@ toolkit from NVIDIA with the same CUDA version as the PyTorch wheel, setting
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">EMLE_BUILD_EXTENSIONS</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--no-build-isolation<span class="w"> </span>.
 </pre></div>
 </div>
-<p>(Set <code class="docutils literal notranslate"><span class="pre">EMLE_WITH_CUDA=0</span></code> to build only the CPU operators.)</p>
+<p>(Set <code class="docutils literal notranslate"><span class="pre">EMLE_WITH_CUDA=0</span></code> to build only the CPU operators.) To prevent
+the operators being compiled when they are first used, e.g. on a cluster
+where they should only be built at install time, set
+<code class="docutils literal notranslate"><span class="pre">EMLE_JIT_EXTENSIONS=0</span></code>.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>A TorchScript model that uses the fused operators can only be loaded in
@@ -388,7 +401,7 @@ TorchANI-Amber interface in <code class="docutils literal notranslate"><span cla
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             

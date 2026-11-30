@@ -174,7 +174,7 @@
           <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
         </button>
       </div>
-      <label class="toc-overlay-icon toc-header-icon no-toc" for="__toc">
+      <label class="toc-overlay-icon toc-header-icon" for="__toc">
         <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
       </label>
     </div>
@@ -201,6 +201,9 @@
 <li class="toctree-l1"><a class="reference internal" href="dynamics.html">Dynamics</a></li>
 </ul>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="models.html">Models</a></li>
+</ul>
+<ul>
 <li class="toctree-l1"><a class="reference internal" href="analysis.html">Error Analysis</a></li>
 </ul>
 <ul>
@@ -210,6 +213,7 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="api/index.html">API Documentation</a><input aria-label="Toggle navigation of API Documentation" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="api/index_models.html">emle.models</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_calculator.html">emle.calculator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api/index_compiler.html">emle._compiler</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_train.html">emle.train</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_backends.html">emle._backends</a></li>
 <li class="toctree-l2"><a class="reference internal" href="api/index_analyzer.html">emle._analyzer</a></li>
@@ -254,7 +258,7 @@
               <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
             </button>
           </div>
-          <label class="toc-overlay-icon toc-content-icon no-toc" for="__toc">
+          <label class="toc-overlay-icon toc-content-icon" for="__toc">
             <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
           </label>
         </div>
@@ -264,7 +268,22 @@
 <p>We welcome bug-fixes and ehanchements to the codebase via pull requests to
 our <a class="reference external" href="https://github.com/chemle/emle-engine">GitHub repository</a>. When
 submitting a PR, please make sure that you rebase your branch on the latest
-<code class="docutils literal notranslate"><span class="pre">main</span></code> branch and that all tests pass.</p>
+<code class="docutils literal notranslate"><span class="pre">devel</span></code> branch and that all tests pass. Please also add an item to the
+<code class="docutils literal notranslate"><span class="pre">CHANGELOG.md</span></code> for any new features or bug fixes.</p>
+<section id="branches-and-versions">
+<h2>Branches and versions<a class="headerlink" href="#branches-and-versions" title="Link to this heading">¶</a></h2>
+<p>New features and bug fixes are merged into the <code class="docutils literal notranslate"><span class="pre">devel</span></code> branch, and each
+push to <code class="docutils literal notranslate"><span class="pre">devel</span></code> publishes a development build to the <code class="docutils literal notranslate"><span class="pre">dev</span></code> label of the
+<a class="reference external" href="https://anaconda.org/chemle">chemle</a> conda channel. The <code class="docutils literal notranslate"><span class="pre">main</span></code> branch
+only receives urgent bug fixes between releases, which are released as
+patch versions, e.g. 2.0.1.</p>
+<p>Releases from <code class="docutils literal notranslate"><span class="pre">devel</span></code> are minor versions, e.g. 2.1.0, so development
+builds are versioned as the next minor release, e.g. <code class="docutils literal notranslate"><span class="pre">2.1.0.dev5</span></code> for the
+fifth commit after the last release. Versions are set automatically from
+the git tags by <a class="reference external" href="https://setuptools-scm.readthedocs.io">setuptools-scm</a>.
+When the next release from <code class="docutils literal notranslate"><span class="pre">devel</span></code> will be a major version, push a
+development tag to <code class="docutils literal notranslate"><span class="pre">devel</span></code>, e.g. <code class="docutils literal notranslate"><span class="pre">v3.0.0.dev0</span></code>, so that later development
+builds are versioned as <code class="docutils literal notranslate"><span class="pre">3.0.0.devN</span></code>.</p>
 <p>If you are adding a new <a class="reference internal" href="api/index_models.html#ref-models"><span class="std std-ref">model</span></a>, please make sure that
 it is <a class="reference external" href="https://pytorch.org/docs/stable/jit.html">TorchScript</a>
 compatible. This is necessary for the model to be used with
@@ -282,6 +301,7 @@ For each model we test that: 1) the model can be instantiated,
 2) the model can be serialiazed via TorchScript, and 3) the model
 can be evaluated using standard input data. If you are adding a new
 model, please make sure that it passes these tests.</p>
+</section>
 </section>
 
         </article>
@@ -315,7 +335,7 @@ model, please make sure that it passes these tests.</p>
             Made with 
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on Nov 24, 2026</div>
+              Last updated on Nov 30, 2026</div>
           </div>
           <div class="right-details">
             
@@ -324,8 +344,27 @@ model, please make sure that it passes these tests.</p>
         
       </footer>
     </div>
-    <aside class="toc-drawer no-toc">
+    <aside class="toc-drawer">
       
+      
+      <div class="toc-sticky toc-scroll">
+        <div class="toc-title-container">
+          <span class="toc-title">
+            On this page
+          </span>
+        </div>
+        <div class="toc-tree-container">
+          <div class="toc-tree">
+            <ul>
+<li><a class="reference internal" href="#">Contributing</a><ul>
+<li><a class="reference internal" href="#branches-and-versions">Branches and versions</a></li>
+</ul>
+</li>
+</ul>
+
+          </div>
+        </div>
+      </div>
       
       
     </aside>
