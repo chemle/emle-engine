@@ -7,6 +7,10 @@ Changelog
 * Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
 * Use a closed-form determinant and inverse for the 3x3 cell, rather than LU-based `torch.linalg` routines, which are slow for small matrices. This speeds up preprocessing in CUDA graph replays by ~0.07 ms per call [#120](https://github.com/chemle/emle-engine/pull/120).
 * Added `ANI2xEMLE.set_species` to restrict the capturable in vacuo networks to the elements present, avoiding evaluating every element's network for every atom. This speeds up the in vacuo model by ~1.5x for alanine dipeptide [#120](https://github.com/chemle/emle-engine/pull/120).
+* Add support for EMLE-MACE models with static atomic quadrupoles. The static multipole order is chosen with `max_static_L` (0 = charges, 1 = +dipoles, 2 = +quadrupoles) on `MACEEMLEJoint`, `EMLECalculator`, `EMLECompiler` and `EMLEAnalyzer`, and with `--max-static-L` or `EMLE_MAX_STATIC_L` on the command line. `use_dipoles` and `--use-dipoles` are deprecated aliases for `max_static_L=1` [#XXX](https://github.com/chemle/emle-engine/pull/XXX).
+* Support `alpha_mode="flexible"` for the `emle-mace` backend and `MACEEMLEJoint`, which multiplies the per-species polarisability scaling by the per-atom `k_alpha` predicted by EMLE-MACE models trained with the `k_alpha` head [#XXX](https://github.com/chemle/emle-engine/pull/XXX).
+* Write the MBIS quadrupoles to the extXYZ output of `tarball-to-extxyz` [#XXX](https://github.com/chemle/emle-engine/pull/XXX).
+* Fixed `emle-analyze` misreading every `pc.xyz` frame after the first, and crashing with `--alpha` when no ORCA tarball is given [#XXX](https://github.com/chemle/emle-engine/pull/XXX).
 
 [2.1.0](https://github.com/chemle/emle-engine/compare/v2.0.3...v2.1.0) - Nov 2026
 -----------------------------------------------------------------------------
