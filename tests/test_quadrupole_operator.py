@@ -1,9 +1,8 @@
-"""Regression tests for the static atomic-quadrupole operator in EMLEBase.
+"""Tests for the static atomic-quadrupole operator in EMLEBase.
 
 Validates that ``get_static_energy`` with a quadrupole reproduces
-the analytic Cartesian multipole potential, and that the full charge-quadrupole
-kernel is invariant to the trace of the quadrupole (raw MBIS == detraced),
-which is the property that the reduced kernel got wrong.
+the analytic Cartesian multipole potential, and that the charge-quadrupole
+kernel is invariant to the trace of the quadrupole (raw MBIS == detraced).
 """
 import numpy as np
 import torch
@@ -74,10 +73,9 @@ def test_quadrupole_matches_analytic_potential():
         assert abs(got - ref) < 1e-9, f"seed {seed}: {got} vs {ref}"
 
 
-def test_full_kernel_invariant_to_trace():
-    # The full (3 rr rr - r^2 I)/(2 r^5) kernel gives the same energy for a
-    # primitive (traced) quadrupole and its detraced counterpart. The old
-    # reduced kernel (rr rr / r^5) did not, which blew up the MBIS reference.
+def test_kernel_invariant_to_trace():
+    # The (3 rr rr - r^2 I)/(2 r^5) kernel gives the same energy for a
+    # primitive (traced) quadrupole and its detraced counterpart.
     for seed in range(4):
         xyz_qm, xyz_mm, s, q_core, q_val, mu, theta6, charges_mm = _random_system(seed)
         Q = _theta_3x3(theta6)

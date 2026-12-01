@@ -992,9 +992,8 @@ class EMLEBase(_torch.nn.Module):
 
         The potential at an MM site from a Cartesian quadrupole theta at
         displacement rr is theta_ab (3 rr_a rr_b - r^2 delta_ab) / (2 r^5), i.e.
-        theta contracted with the full kernel T2 = (3 rr rr - r^2 I) / (2 r^5)
-        built in _get_mesh_data. Keeping the -r^2 I term makes this exact for
-        both traced (MBIS reference) and traceless (model-predicted) theta.
+        theta contracted with the kernel T2 = (3 rr rr - r^2 I) / (2 r^5)
+        built in _get_mesh_data.
 
         Parameters
         ----------
@@ -1064,9 +1063,7 @@ class EMLEBase(_torch.nn.Module):
         T1 = rr * (-(r_inv**3)).unsqueeze(-1)
 
         if with_T2:
-            # Full Cartesian charge-quadrupole kernel (3 rr rr - r^2 I) / (2 r^5).
-            # Keeping the -r^2 I term makes the operator exact for both traced
-            # (MBIS reference) and traceless (model-predicted) quadrupoles.
+            # Cartesian charge-quadrupole kernel (3 rr rr - r^2 I) / (2 r^5).
             # r_inv is zero on excluded pairs, so T2 vanishes there.
             r_inv5 = (r_inv**5).unsqueeze(-1).unsqueeze(-1)
             eye = _torch.eye(3, device=rr.device, dtype=rr.dtype)
