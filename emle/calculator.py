@@ -1069,6 +1069,7 @@ class EMLECalculator:
             "model": None if model is None else self._model,
             "method": self._method,
             "alpha_mode": self._alpha_mode,
+            "max_static_L": self._max_static_L,
             "qm_charge": self._qm_charge,
             "mult": self._mult,
             "backend": self._backend,
