@@ -965,9 +965,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         self._dense_graph = dense_graph
 
         # Create an instance of the EMLE model.
-        # The base's own alpha machinery is bypassed for this backend: a_Thole,
-        # k_Z and (in flexible mode) k_alpha are all supplied by the MACE model
-        # via external_params, so the base is always constructed in fixed mode.
+        # a_Thole, k_Z and k_alpha come from the MACE model, so EMLE is fixed.
         self._emle = _EMLE(
             model=emle_model,
             method=emle_method,
@@ -1487,18 +1485,13 @@ class MACEEMLEJoint(_torch.nn.Module):
             s = s.view(1, -1)
             q_core = q_core.view(1, -1)
             q_val = q_val.view(1, -1)
-            # Truncate the static multipole expansion at the requested order.
             mu: Optional[Tensor] = None
             if self.max_static_L >= 1:
-                assert (
-                    mu_out is not None
-                ), "max_static_L >= 1 but the MACE model does not predict dipoles."
+                assert mu_out is not None
                 mu = mu_out.view(1, -1, 3)
             theta: Optional[Tensor] = None
             if self.max_static_L >= 2:
-                assert (
-                    theta_out is not None
-                ), "max_static_L == 2 but the MACE model does not predict quadrupoles."
+                assert theta_out is not None
                 theta = theta_out.view(1, -1, 3, 3)
 
             # Per-atom flexible polarizability correction (optional).
@@ -1510,10 +1503,7 @@ class MACEEMLEJoint(_torch.nn.Module):
                 ), "alpha_mode='flexible' but the MACE model did not return 'k_alpha'."
                 k_alpha = k_alpha_out.view(1, -1)
 
-            # Expose k_alpha so emle-analyze can reproduce the PRODUCTION alpha.
-            # The induced path multiplies k_Z by k_alpha (see models/_emle.py);
-            # without this the analyzer reports a reference alpha that ignores
-            # the flexible head entirely.
+            # Stored for EMLEAnalyzer.
             if k_alpha is not None:
                 self.emle_values["k_alpha"].append(k_alpha.view(-1))
             else:

@@ -617,9 +617,7 @@ class EMLE(_torch.nn.Module):
             species_id = self._emle_base._species_map[atomic_numbers]
             k = external_params["k_Z"][species_id]
 
-            # Flexible polarizability: multiply the per-element ratio by the
-            # per-atom, environment-dependent correction when supplied. Absent
-            # -> unchanged fixed-alpha behaviour (same optional-key pattern as mu).
+            # Flexible alpha: per-atom correction to the per-species ratio.
             k_alpha = external_params.get("k_alpha")
             if k_alpha is not None:
                 k = k * k_alpha

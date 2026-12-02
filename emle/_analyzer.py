@@ -177,10 +177,7 @@ class EMLEAnalyzer:
             a_Thole = backend._mace.a_Thole
             species_id = emle_base._species_map[self.atomic_numbers]
             k = backend._mace.elements_alpha_v_ratios[species_id]
-            # Flexible-alpha models scale k_Z by a per-atom k_alpha in the
-            # production induced path (models/_emle.py). Reproduce that here,
-            # otherwise atomic_alpha/alpha are reference values that ignore the
-            # flexible head (and any cap applied to it).
+            # k_alpha is 1 unless the backend uses flexible alpha.
             _ka_list = backend.emle_values.get("k_alpha", [])
             if len(_ka_list) > 0 and _ka_list[0].numel() > 0:
                 k = k * _torch.stack(_ka_list)
@@ -266,7 +263,7 @@ class EMLEAnalyzer:
                     )
                     * _HARTREE_TO_KCAL_MOL
                 )
-                if max_static_L >= 2 and "theta" in parser.mbis:
+                if max_static_L >= 2 and parser.mbis["theta"].shape[-1] == 6:
                     mbis_theta = self._theta6_to_3x3(
                         _torch.tensor(parser.mbis["theta"], dtype=dtype, device=device)
                     )

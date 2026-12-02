@@ -137,12 +137,12 @@ def tarball_to_atoms(
             raise ValueError(f"Dipole moments not available for frame {frame_number}")
         atoms.arrays["mu"] = parser.mbis["mu"][i][:n_atoms]
 
-        # Static atomic quadrupoles (theta), stored traceless (HORTON's are traced).
-        if not ("theta" in parser.mbis and len(parser.mbis["theta"]) > i):
-            raise ValueError(f"Quadrupoles not available for frame {frame_number}")
-        atoms.arrays["theta"] = _traceless_quadrupoles(
-            parser.mbis["theta"][i][:n_atoms]
-        )
+        # Static atomic quadrupoles (theta), stored traceless (HORTON's are
+        # traced). HORTON runs with lmax < 2 have none.
+        if parser.mbis["theta"].shape[-1] == 6:
+            atoms.arrays["theta"] = _traceless_quadrupoles(
+                parser.mbis["theta"][i][:n_atoms]
+            )
 
         # Valence width (s)
         if not ("s" in parser.mbis and len(parser.mbis["s"]) > i):

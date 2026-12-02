@@ -11,7 +11,7 @@ Changelog
 * Fixed `use_fused_ops` failing for EMLE models whose AEVs don't use 7 species, e.g. custom models trained on fewer elements, and report AEV hyperparameters that `use_fused_ops` doesn't support when the model is created [#124](https://github.com/chemle/emle-engine/pull/124).
 * Add support for EMLE-MACE models with static atomic quadrupoles. The static multipoles are chosen with `static_multipoles` (`"charges"`, `"dipoles"` or `"quadrupoles"`) on `MACEEMLEJoint`, `EMLECalculator` and `EMLECompiler`, and with `--static-multipoles` or `EMLE_STATIC_MULTIPOLES` on the command line. The default, `None`, uses everything the model predicts, and `EMLEAnalyzer` uses those of its `MACEEMLEJoint` backend. This replaces `use_dipoles`, `--use-dipoles` and `EMLE_USE_DIPOLES`, which have been removed [#121](https://github.com/chemle/emle-engine/pull/121).
 * Support `alpha_mode="flexible"` for the `emle-mace` backend and `MACEEMLEJoint`, which multiplies the per-species polarisability scaling by the per-atom `k_alpha` predicted by EMLE-MACE models trained with the `k_alpha` head [#121](https://github.com/chemle/emle-engine/pull/121).
-* Write the MBIS quadrupoles to the extXYZ output of `tarball-to-extxyz` [#XXX](https://github.com/chemle/emle-engine/pull/XXX).
+* Write the MBIS quadrupoles to the extXYZ output of `tarball-to-extxyz` when present [#121](https://github.com/chemle/emle-engine/pull/121).
 * Fixed `emle-analyze` crashing with `--alpha` when no ORCA tarball is given [#121](https://github.com/chemle/emle-engine/pull/121).
 
 [2.1.0](https://github.com/chemle/emle-engine/compare/v2.0.3...v2.1.0) - Nov 2026
