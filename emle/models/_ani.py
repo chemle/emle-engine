@@ -619,6 +619,7 @@ class ANI2xEMLE(_torch.nn.Module):
         qm_charge: int = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_groups: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the the ANI2x and static and induced EMLE energy components.
@@ -659,6 +660,14 @@ class ANI2xEMLE(_torch.nn.Module):
             function. Requires 'cutoff' to have been set when the model was
             created.
 
+        mm_groups: Optional[torch.Tensor] (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+            The group index of each MM atom, e.g. its residue, in the range
+            [0, N_MM_ATOMS). If given, whole groups are included or excluded
+            by the cutoff, and all of a group's charges are scaled by the
+            switching function at the distance of its centroid, so that
+            neutral groups remain neutral. Otherwise each atom uses its own
+            distance.
+
         Returns
         -------
 
@@ -672,6 +681,11 @@ class ANI2xEMLE(_torch.nn.Module):
             xyz_mm = xyz_mm.unsqueeze(0)
             charges_mm = charges_mm.unsqueeze(0)
 
+        if mm_groups is not None:
+            if mm_groups.ndim == 1:
+                mm_groups = mm_groups.unsqueeze(0)
+            mm_groups = mm_groups.to(device=xyz_mm.device, dtype=_torch.long)
+
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
@@ -683,6 +697,7 @@ class ANI2xEMLE(_torch.nn.Module):
             self._emle._switch_width,
             preprocess,
             use_switching_function,
+            mm_groups,
         )
         if preprocess:
             self._emle._check_box(atomic_numbers, xyz_qm, cell)

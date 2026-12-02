@@ -18,7 +18,7 @@
 // _get_mu_ind). Pairs at zero distance are excluded. The (N, M) pair terms are
 // never stored.
 //
-// emle::aev(species, xyz, ...) -> (B, N, 1008) TorchANI-style AEVs (CUDA).
+// emle::aev(species, xyz, ..., num_species) -> (B, N, n_aev) TorchANI-style AEVs (CUDA).
 #include <torch/extension.h>
 #include <torch/library.h>
 #include <torch/autograd.h>
@@ -258,17 +258,17 @@ class AEVFunction : public torch::autograd::Function<AEVFunction> {
  public:
   static tensor_list forward(AutogradContext* ctx, Tensor species, Tensor xyz, std::vector<double> shf_r,
                              std::vector<double> shf_a, std::vector<double> shf_z, double eta_r, double rc_r,
-                             double eta_a, double zeta, double rc_a) {
+                             double eta_a, double zeta, double rc_a, int64_t num_species) {
     static auto op = c10::Dispatcher::singleton()
                          .findSchemaOrThrow("emle::aev_fwd", "")
                          .typed<Tensor(const Tensor&, const Tensor&, c10::ArrayRef<double>, c10::ArrayRef<double>,
-                                       c10::ArrayRef<double>, double, double, double, double, double)>();
+                                       c10::ArrayRef<double>, double, double, double, double, double, int64_t)>();
     at::AutoDispatchBelowADInplaceOrView guard;
-    auto out = op.call(species, xyz, shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a);
+    auto out = op.call(species, xyz, shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
     ctx->save_for_backward({species, xyz});
     ctx->saved_data["shf_r"] = shf_r; ctx->saved_data["shf_a"] = shf_a; ctx->saved_data["shf_z"] = shf_z;
     ctx->saved_data["eta_r"] = eta_r; ctx->saved_data["rc_r"] = rc_r; ctx->saved_data["eta_a"] = eta_a;
-    ctx->saved_data["zeta"] = zeta; ctx->saved_data["rc_a"] = rc_a;
+    ctx->saved_data["zeta"] = zeta; ctx->saved_data["rc_a"] = rc_a; ctx->saved_data["num_species"] = num_species;
     return {out};
   }
 
@@ -278,31 +278,31 @@ class AEVFunction : public torch::autograd::Function<AEVFunction> {
                          .findSchemaOrThrow("emle::aev_bwd", "")
                          .typed<Tensor(const Tensor&, const Tensor&, const Tensor&, c10::ArrayRef<double>,
                                        c10::ArrayRef<double>, c10::ArrayRef<double>, double, double, double, double,
-                                       double)>();
+                                       double, int64_t)>();
     auto v = ctx->get_saved_variables();
     auto& d = ctx->saved_data;
     auto shf_r = d["shf_r"].toDoubleVector(), shf_a = d["shf_a"].toDoubleVector(), shf_z = d["shf_z"].toDoubleVector();
     auto gx = op.call(v[0], v[1], g[0], shf_r, shf_a, shf_z, d["eta_r"].toDouble(), d["rc_r"].toDouble(),
-                      d["eta_a"].toDouble(), d["zeta"].toDouble(), d["rc_a"].toDouble());
-    return {Tensor(), gx, Tensor(), Tensor(), Tensor(), Tensor(), Tensor(), Tensor(), Tensor(), Tensor()};
+                      d["eta_a"].toDouble(), d["zeta"].toDouble(), d["rc_a"].toDouble(), d["num_species"].toInt());
+    return {Tensor(), gx, Tensor(), Tensor(), Tensor(), Tensor(), Tensor(), Tensor(), Tensor(), Tensor(), Tensor()};
   }
 };
 
 Tensor aev_autograd(const Tensor& species, const Tensor& xyz, c10::ArrayRef<double> shf_r,
                     c10::ArrayRef<double> shf_a, c10::ArrayRef<double> shf_z, double eta_r, double rc_r,
-                    double eta_a, double zeta, double rc_a) {
+                    double eta_a, double zeta, double rc_a, int64_t num_species) {
   return AEVFunction::apply(species, xyz, shf_r.vec(), shf_a.vec(), shf_z.vec(), eta_r, rc_r, eta_a, zeta,
-                            rc_a)[0];
+                            rc_a, num_species)[0];
 }
 
 Tensor aev_no_autograd(const Tensor& species, const Tensor& xyz, c10::ArrayRef<double> shf_r,
                        c10::ArrayRef<double> shf_a, c10::ArrayRef<double> shf_z, double eta_r, double rc_r,
-                       double eta_a, double zeta, double rc_a) {
+                       double eta_a, double zeta, double rc_a, int64_t num_species) {
   static auto op = c10::Dispatcher::singleton()
                        .findSchemaOrThrow("emle::aev_fwd", "")
                        .typed<Tensor(const Tensor&, const Tensor&, c10::ArrayRef<double>, c10::ArrayRef<double>,
-                                     c10::ArrayRef<double>, double, double, double, double, double)>();
-  return op.call(species, xyz, shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a);
+                                     c10::ArrayRef<double>, double, double, double, double, double, int64_t)>();
+  return op.call(species, xyz, shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
 }
 
 }  // namespace
@@ -315,11 +315,11 @@ TORCH_LIBRARY(emle, m) {
   m.def("electrostatics(Tensor xq, Tensor xm, Tensor q, Tensor s, Tensor q_core, Tensor q_val, Tensor mask)"
         " -> (Tensor, Tensor, Tensor)");
   m.def("aev_fwd(Tensor species, Tensor xyz, float[] shf_r, float[] shf_a, float[] shf_z, float eta_r,"
-        " float rc_r, float eta_a, float zeta, float rc_a) -> Tensor");
+        " float rc_r, float eta_a, float zeta, float rc_a, int num_species=7) -> Tensor");
   m.def("aev_bwd(Tensor species, Tensor xyz, Tensor grad, float[] shf_r, float[] shf_a, float[] shf_z,"
-        " float eta_r, float rc_r, float eta_a, float zeta, float rc_a) -> Tensor");
+        " float eta_r, float rc_r, float eta_a, float zeta, float rc_a, int num_species=7) -> Tensor");
   m.def("aev(Tensor species, Tensor xyz, float[] shf_r, float[] shf_a, float[] shf_z, float eta_r, float rc_r,"
-        " float eta_a, float zeta, float rc_a) -> Tensor");
+        " float eta_a, float zeta, float rc_a, int num_species=7) -> Tensor");
 }
 
 TORCH_LIBRARY_IMPL(emle, CPU, m) {
