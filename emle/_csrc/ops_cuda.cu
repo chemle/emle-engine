@@ -233,23 +233,20 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 // ---- AEVs ----
 
 #define AEV_PI 3.14159265358979323846
-#define NS 7          // number of species
 #define NR 16         // radial shifts
 #define NA 8          // angular radial shifts
 #define NZ 4          // angle sections
-#define RADIAL_LEN (NS * NR)            // 112
-#define NPAIRS (NS * (NS + 1) / 2)      // 28
-#define AEV_LEN (RADIAL_LEN + NPAIRS * NA * NZ)  // 1008
 
 struct Params {
+  int ns, radial_len, aev_len;
   double eta_r, rc_r, eta_a, zeta, rc_a;
   double shf_r[NR], shf_a[NA], shf_z[NZ];
 };
 
-__device__ __forceinline__ int pair_index(int a, int c) {
-  // Row-major upper triangle (incl. diagonal) of NS x NS, as torch.triu_indices.
+__device__ __forceinline__ int pair_index(int a, int c, int ns) {
+  // Row-major upper triangle (incl. diagonal) of ns x ns, as torch.triu_indices.
   if (a > c) { int t = a; a = c; c = t; }
-  return a * NS - a * (a - 1) / 2 + (c - a);
+  return a * ns - a * (a - 1) / 2 + (c - a);
 }
 
 template <typename T>
@@ -262,7 +259,7 @@ __global__ void aev_fwd(const int* __restrict__ species, const T* __restrict__ x
   extern __shared__ unsigned char smem[];
   T* acc = reinterpret_cast<T*>(smem);
   const int bi = blockIdx.x, b = bi / N, i = bi % N;
-  for (int f = threadIdx.x; f < AEV_LEN; f += blockDim.x) acc[f] = 0;
+  for (int f = threadIdx.x; f < p.aev_len; f += blockDim.x) acc[f] = 0;
   __syncthreads();
   if (species[bi] >= 0) {
     const T xi = xyz[bi * 3], yi = xyz[bi * 3 + 1], zi = xyz[bi * 3 + 2];
@@ -299,7 +296,7 @@ __global__ void aev_fwd(const int* __restrict__ species, const T* __restrict__ x
       const T mean = T(0.5) * (r1 + r2);
       T Az[NZ];
       for (int z = 0; z < NZ; ++z) Az[z] = T(2) * pow((T(1) + cos(theta - T(p.shf_z[z]))) / T(2), T(p.zeta));
-      const int base = RADIAL_LEN + pair_index(sp[j], sp[k]) * NA * NZ;
+      const int base = p.radial_len + pair_index(sp[j], sp[k], p.ns) * NA * NZ;
       for (int a = 0; a < NA; ++a) {
         const T u = mean - T(p.shf_a[a]);
         const T Ra = exp(-T(p.eta_a) * u * u) * F;
@@ -308,7 +305,7 @@ __global__ void aev_fwd(const int* __restrict__ species, const T* __restrict__ x
     }
   }
   __syncthreads();
-  for (int f = threadIdx.x; f < AEV_LEN; f += blockDim.x) out[bi * AEV_LEN + f] = acc[f];
+  for (int f = threadIdx.x; f < p.aev_len; f += blockDim.x) out[bi * p.aev_len + f] = acc[f];
 }
 
 template <typename T>
@@ -317,7 +314,7 @@ __global__ void aev_bwd(const int* __restrict__ species, const T* __restrict__ x
   extern __shared__ unsigned char smem[];
   T* g = reinterpret_cast<T*>(smem);
   const int bi = blockIdx.x, b = bi / N, i = bi % N;
-  for (int f = threadIdx.x; f < AEV_LEN; f += blockDim.x) g[f] = grad[bi * AEV_LEN + f];
+  for (int f = threadIdx.x; f < p.aev_len; f += blockDim.x) g[f] = grad[bi * p.aev_len + f];
   __syncthreads();
   if (species[bi] < 0) return;
   const T xi = xyz[bi * 3], yi = xyz[bi * 3 + 1], zi = xyz[bi * 3 + 2];
@@ -370,7 +367,7 @@ __global__ void aev_bwd(const int* __restrict__ species, const T* __restrict__ x
       Az[z] = T(2) * pow(h, T(p.zeta));
       dAz[z] = -T(p.zeta) * pow(h, T(p.zeta) - T(1)) * sin(dt);
     }
-    const int base = RADIAL_LEN + pair_index(sp[j], sp[k]) * NA * NZ;
+    const int base = p.radial_len + pair_index(sp[j], sp[k], p.ns) * NA * NZ;
     T dL_dc = 0, dL_dm = 0, dL_dF = 0;
     for (int ia = 0; ia < NA; ++ia) {
       const T u = mean - T(p.shf_a[ia]);
@@ -396,11 +393,15 @@ __global__ void aev_bwd(const int* __restrict__ species, const T* __restrict__ x
 
 static Params make_params(c10::ArrayRef<double> shf_r, c10::ArrayRef<double> shf_a,
                           c10::ArrayRef<double> shf_z, double eta_r, double rc_r, double eta_a,
-                          double zeta, double rc_a) {
+                          double zeta, double rc_a, int64_t num_species) {
   TORCH_CHECK(shf_r.size() == NR && shf_a.size() == NA && shf_z.size() == NZ,
               "emle::aev supports ", NR, " radial shifts, ", NA, " angular shifts and ", NZ,
               " angle sections");
+  TORCH_CHECK(num_species >= 1, "emle::aev needs at least one species");
   Params p;
+  p.ns = num_species;
+  p.radial_len = p.ns * NR;
+  p.aev_len = p.radial_len + p.ns * (p.ns + 1) / 2 * NA * NZ;
   p.eta_r = eta_r; p.rc_r = rc_r; p.eta_a = eta_a; p.zeta = zeta; p.rc_a = rc_a;
   for (int k = 0; k < NR; ++k) p.shf_r[k] = shf_r[k];
   for (int k = 0; k < NA; ++k) p.shf_a[k] = shf_a[k];
@@ -408,17 +409,31 @@ static Params make_params(c10::ArrayRef<double> shf_r, c10::ArrayRef<double> shf
   return p;
 }
 
+// Shared memory for one atom's AEV, checked against the device limit (cached per device).
+static size_t aev_smem(const Params& p, const torch::Tensor& xyz) {
+  static int limits[C10_COMPILE_TIME_MAX_GPUS] = {};
+  const int device = xyz.get_device();
+  if (limits[device] == 0)
+    C10_CUDA_CHECK(cudaDeviceGetAttribute(&limits[device], cudaDevAttrMaxSharedMemoryPerBlock, device));
+  const size_t bytes = p.aev_len * xyz.element_size();
+  TORCH_CHECK(bytes <= static_cast<size_t>(limits[device]),
+              "emle::aev doesn't support ", p.ns, " species in ", xyz.scalar_type(), " on this device");
+  return bytes;
+}
+
 torch::Tensor aev_fwd_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz_in, c10::ArrayRef<double> shf_r, c10::ArrayRef<double> shf_a,
-                          c10::ArrayRef<double> shf_z, double eta_r, double rc_r, double eta_a, double zeta, double rc_a) {
+                          c10::ArrayRef<double> shf_z, double eta_r, double rc_r, double eta_a, double zeta, double rc_a,
+                          int64_t num_species) {
   torch::Tensor species = species_in;
   torch::Tensor xyz = xyz_in;
   const c10::cuda::CUDAGuard guard(xyz.device());
   species = species.to(torch::kInt).contiguous(); xyz = xyz.contiguous();
   const int B = xyz.size(0), N = xyz.size(1);
-  auto out = torch::empty({B, N, AEV_LEN}, xyz.options());
-  Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a);
+  Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
+  const size_t smem = aev_smem(p, xyz);
+  auto out = torch::empty({B, N, p.aev_len}, xyz.options());
   AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "aev_forward", [&] {
-    aev_fwd<scalar_t><<<B * N, 128, AEV_LEN * sizeof(scalar_t), c10::cuda::getCurrentCUDAStream()>>>(
+    aev_fwd<scalar_t><<<B * N, 128, smem, c10::cuda::getCurrentCUDAStream()>>>(
         species.data_ptr<int>(), xyz.data_ptr<scalar_t>(), N, p, out.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
   });
@@ -427,7 +442,7 @@ torch::Tensor aev_fwd_cuda(const torch::Tensor& species_in, const torch::Tensor&
 
 torch::Tensor aev_bwd_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz_in, const torch::Tensor& grad_in, c10::ArrayRef<double> shf_r,
                            c10::ArrayRef<double> shf_a, c10::ArrayRef<double> shf_z, double eta_r, double rc_r, double eta_a,
-                           double zeta, double rc_a) {
+                           double zeta, double rc_a, int64_t num_species) {
   torch::Tensor species = species_in;
   torch::Tensor xyz = xyz_in;
   torch::Tensor grad = grad_in;
@@ -435,9 +450,10 @@ torch::Tensor aev_bwd_cuda(const torch::Tensor& species_in, const torch::Tensor&
   species = species.to(torch::kInt).contiguous(); xyz = xyz.contiguous(); grad = grad.contiguous();
   const int B = xyz.size(0), N = xyz.size(1);
   auto gx = torch::zeros_like(xyz);
-  Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a);
+  Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
+  const size_t smem = aev_smem(p, xyz);
   AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "aev_backward", [&] {
-    aev_bwd<scalar_t><<<B * N, 128, AEV_LEN * sizeof(scalar_t), c10::cuda::getCurrentCUDAStream()>>>(
+    aev_bwd<scalar_t><<<B * N, 128, smem, c10::cuda::getCurrentCUDAStream()>>>(
         species.data_ptr<int>(), xyz.data_ptr<scalar_t>(), grad.data_ptr<scalar_t>(), N, p, gx.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
   });

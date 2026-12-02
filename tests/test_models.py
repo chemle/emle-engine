@@ -1485,6 +1485,68 @@ def test_emle_dense_aev():
     assert torch.allclose(g, g_ref, rtol=1e-10, atol=1e-12)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.parametrize("num_species", [5, 7])
+def test_fused_aev(num_species):
+    """
+    Check that the fused AEV operator reproduces TorchANI's AEVs and their
+    gradients for different numbers of species, including for a zero-padded
+    batch.
+    """
+    from emle.models._emle_aev_computer import EMLEAEVComputer
+
+    _require_fused_ops("cuda")
+
+    device = torch.device("cuda")
+    dtype = torch.float64
+    computer = EMLEAEVComputer(
+        num_species=num_species, device=device, dtype=dtype, fused=True
+    )
+    torchani_computer = computer._aev_computer
+
+    xyz = numpy.load("tests/input/xyz_qm.npy")
+    gen = torch.Generator().manual_seed(0)
+    species = torch.randint(0, num_species, (2, len(xyz)), generator=gen)
+    species[1, 15:] = -1
+    species = species.to(device)
+    positions = torch.tensor(numpy.stack([xyz, xyz]), dtype=dtype, device=device)
+    positions[1, 15:] = 0.0
+
+    x1 = positions.clone().requires_grad_(True)
+    x2 = positions.clone().requires_grad_(True)
+    aev_ref = torchani_computer(species, x1)
+    aev = computer._compute_aev(species, x2)
+    assert aev.shape == aev_ref.shape
+    assert torch.allclose(aev, aev_ref, rtol=1e-10, atol=1e-12)
+
+    # Models saved before num_species was added call the op without it.
+    if num_species == 7:
+        p = computer._fused_params
+        with torch.no_grad():
+            aev_default = torch.ops.emle.aev(species, positions, *p)
+        assert torch.allclose(aev_default, aev.detach(), rtol=1e-12, atol=1e-14)
+
+    w = torch.randn(aev.shape, dtype=dtype, generator=gen).to(device)
+    (g_ref,) = torch.autograd.grad((aev_ref * w).sum(), x1)
+    (g,) = torch.autograd.grad((aev * w).sum(), x2)
+    assert torch.allclose(g, g_ref, rtol=1e-8, atol=1e-10)
+
+
+def test_fused_aev_shifts():
+    """
+    Check that fused AEVs reject hyperparameters with shift counts that the
+    fused operator doesn't support.
+    """
+    from emle.models._emle_aev_computer import EMLEAEVComputer, get_default_hypers
+
+    _require_fused_ops("cpu")
+
+    hypers = get_default_hypers(torch.device("cpu"), torch.float64)
+    hypers["ShfR"] = hypers["ShfR"][:8]
+    with pytest.raises(ValueError, match="16 radial shifts"):
+        EMLEAEVComputer(hypers=hypers, dtype=torch.float64, fused=True)
+
+
 @pytest.mark.parametrize("model_class", [EMLE, ANI2xEMLE])
 @pytest.mark.parametrize("dense_aev", [False, True])
 def test_padded_gradients(model_class, dense_aev):

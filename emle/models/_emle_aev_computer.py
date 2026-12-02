@@ -303,12 +303,8 @@ class EMLEAEVComputer(_torch.nn.Module):
             self._cuaev = _cuaev_available(self._aev_computer)
 
             # Parameters for the fused AEV operator, taken from TorchANI's
-            # terms so that the AEVs are identical. The operator is compiled
-            # for the ANI-2x AEV layout (7 species, 16 radial shifts, 8
-            # angular shifts and 4 angle sections).
+            # terms so that the AEVs are identical.
             if fused:
-                if num_species != 7:
-                    raise ValueError("'fused' AEVs are only supported for 7 species")
                 radial = self._aev_computer.radial
                 angular = self._aev_computer.angular
                 self._fused_params = (
@@ -321,6 +317,12 @@ class EMLEAEVComputer(_torch.nn.Module):
                     float(angular.zeta),
                     float(angular.cutoff),
                 )
+                lengths = tuple(len(x) for x in self._fused_params[:3])
+                if lengths != (16, 8, 4):
+                    raise ValueError(
+                        "'fused' AEVs need 16 radial shifts, 8 angular shifts and "
+                        f"4 angle sections, got {lengths[0]}, {lengths[1]} and {lengths[2]}"
+                    )
         # Create a dummy function to use in forward.
         else:
             self._aev_computer = self._dummy_aev_computer
@@ -398,7 +400,17 @@ class EMLEAEVComputer(_torch.nn.Module):
             if xyz.is_cuda:
                 p = self._fused_params
                 return _torch.ops.emle.aev(
-                    zid_aev, xyz, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]
+                    zid_aev,
+                    xyz,
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3],
+                    p[4],
+                    p[5],
+                    p[6],
+                    p[7],
+                    self._aev_computer.num_species,
                 )
             return self._aev_computer(zid_aev, xyz)
         if self._dense:
