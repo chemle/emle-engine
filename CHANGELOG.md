@@ -1,6 +1,11 @@
 Changelog
 =========
 
+[2.1.1](https://github.com/chemle/emle-engine/compare/v2.1.0...v2.1.1) - XXXX
+-----------------------------------------------------------------------------
+
+* Fixed `use_fused_ops` failing for EMLE models whose AEVs don't use 7 species, e.g. custom models trained on fewer elements, and report AEV hyperparameters that `use_fused_ops` doesn't support when the model is created [#124](https://github.com/chemle/emle-engine/pull/124).
+
 [2.1.0](https://github.com/chemle/emle-engine/compare/v2.0.3...v2.1.0) - Nov 2026
 -----------------------------------------------------------------------------
 
