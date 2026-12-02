@@ -8,6 +8,7 @@ Changelog
 * Use a closed-form determinant and inverse for the 3x3 cell, rather than LU-based `torch.linalg` routines, which are slow for small matrices. This speeds up preprocessing in CUDA graph replays by ~0.07 ms per call [#120](https://github.com/chemle/emle-engine/pull/120).
 * Added `ANI2xEMLE.set_species` to restrict the capturable in vacuo networks to the elements present, avoiding evaluating every element's network for every atom. This speeds up the in vacuo model by ~1.5x for alanine dipeptide [#120](https://github.com/chemle/emle-engine/pull/120).
 * Added an optional ``mm_groups`` argument to ``emle.models.preprocess`` and the models' ``forward``, giving the group (e.g. residue) of each MM atom. Whole groups are then included or excluded by the cutoff, and all of a group's charges are scaled by the switching function at the distance of its centroid, with each group made whole first, so that neutral molecules at the cutoff stay neutral. The default is unchanged. [#122](https://github.com/chemle/emle-engine/pull/122).
+* Fixed `use_fused_ops` failing for EMLE models whose AEVs don't use 7 species, e.g. custom models trained on fewer elements, and report AEV hyperparameters that `use_fused_ops` doesn't support when the model is created [#124](https://github.com/chemle/emle-engine/pull/124).
 
 [2.1.0](https://github.com/chemle/emle-engine/compare/v2.0.3...v2.1.0) - Nov 2026
 -----------------------------------------------------------------------------
