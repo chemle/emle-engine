@@ -395,12 +395,10 @@ class EMLEAnalyzer:
         """
         frames = []
         with open(filename, "r") as file:
-            while True:
-                try:
-                    n = int(file.readline().strip())
-                    frames.append(_np.loadtxt(file, max_rows=n))
-                except ValueError:
-                    break
+            # Frames written by EMLECalculator end with a blank line.
+            for line in iter(file.readline, ""):
+                if line.strip():
+                    frames.append(_np.loadtxt(file, max_rows=int(line), ndmin=2))
         padded_frames = _pad_to_max(frames)
         return padded_frames[:, :, 0], padded_frames[:, :, 1:]
 
