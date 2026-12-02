@@ -15,7 +15,6 @@ import torch as _torch
 from ._units import _HARTREE_TO_KCAL_MOL, _ANGSTROM_TO_BOHR
 from ._utils import pad_to_max as _pad_to_max
 from .models import MACEEMLEJoint as _MACEEMLEJoint
-from .models._utils import _sanitize_max_static_L
 
 
 class EMLEAnalyzer:
@@ -31,10 +30,8 @@ class EMLEAnalyzer:
         backend=None,
         parser=None,
         q_total=None,
-        max_static_L=0,
         start=None,
         end=None,
-        use_dipoles=None,
     ):
         """
         Constructor.
@@ -60,25 +57,12 @@ class EMLEAnalyzer:
         q_total: int, float
             The total charge of the QM region.
 
-        max_static_L: int
-            Highest static multipole order to report: 0 = charges only,
-            1 = also the dipole-inclusive static energy (E_static_mu) and
-            predicted dipoles, 2 = also the quadrupole-inclusive static
-            energy (E_static_theta) and predicted quadrupoles. Orders above
-            0 are only meaningful with the MACEEMLEJoint backend.
-
         start: int
             Structure index to start parsing
 
         end: int
             Structure index to end parsing
-
-        use_dipoles: bool
-            Deprecated, use max_static_L=1 instead. When True, max_static_L is
-            raised to at least 1.
         """
-
-        max_static_L = _sanitize_max_static_L(max_static_L, use_dipoles)
 
         if start is not None and end is not None:
             mask = slice(start, end)
@@ -174,6 +158,12 @@ class EMLEAnalyzer:
 
         qm_xyz_bohr = self.qm_xyz * _ANGSTROM_TO_BOHR
         pc_xyz_bohr = self.pc_xyz * _ANGSTROM_TO_BOHR
+
+        # Static dipoles and quadrupoles are those used by a MACEEMLEJoint backend.
+        max_static_L = (
+            backend.max_static_L if isinstance(backend, _MACEEMLEJoint) else 0
+        )
+        self.max_static_L = max_static_L
 
         if isinstance(backend, _MACEEMLEJoint):
             self.s = _torch.stack(backend.emle_values["s"])

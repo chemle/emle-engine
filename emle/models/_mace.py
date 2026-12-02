@@ -16,7 +16,8 @@ from typing import Dict, List, Optional, Tuple
 
 from ._emle import EMLE as _EMLE
 from ._utils import _apply_cutoff, _check_elements, _get_neighbor_pairs
-from ._utils import _sanitize_alpha_mode, _sanitize_max_static_L
+from ._utils import _STATIC_MULTIPOLES
+from ._utils import _sanitize_alpha_mode, _sanitize_static_multipoles
 
 from torch import Tensor
 
@@ -840,7 +841,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         mm_charges=None,
         qm_charge=0,
         mace_model=None,
-        max_static_L=0,
+        static_multipoles=None,
         cutoff=None,
         switch_width=0.2,
         dense_graph=False,
@@ -848,7 +849,6 @@ class MACEEMLEJoint(_torch.nn.Module):
         device=None,
         dtype=None,
         alpha_mode="fixed",
-        use_dipoles=None,
     ):
         """
         Constructor.
@@ -889,11 +889,11 @@ class MACEEMLEJoint(_torch.nn.Module):
             If more than one model is provided, only the energy from the first model will be returned
             in the forward pass, but the energy and forces from all models will be stored.
 
-        max_static_L: int
-            Highest static multipole order included in the electrostatic
-            embedding: 0 = MACE-predicted charges only, 1 = also the atomic
-            dipoles 'mu', 2 = also the atomic quadrupoles 'theta'. The model
-            must predict every order requested.
+        static_multipoles: str
+            The MACE-predicted static atomic multipoles in the electrostatic
+            embedding: "charges", "dipoles" (charges and dipoles) or
+            "quadrupoles" (charges, dipoles and quadrupoles). None uses
+            everything the model predicts.
 
         alpha_mode: str
             How atomic polarizabilities are calculated.
@@ -905,10 +905,6 @@ class MACEEMLEJoint(_torch.nn.Module):
                     the MACE-predicted per-atom correction 'k_alpha', making
                     the atomic polarizabilities environment dependent.
                     Requires a MACE model trained with the k_alpha head.
-
-        use_dipoles: bool
-            Deprecated, use max_static_L=1 instead. When True, max_static_L is
-            raised to at least 1.
 
         cutoff: float
             The QM/MM cutoff distance in Angstrom. This is only used when
@@ -1103,7 +1099,20 @@ class MACEEMLEJoint(_torch.nn.Module):
         # Set the _get_neighbor_pairs method on the instance.
         self._get_neighbor_pairs = _get_neighbor_pairs
 
-        self.max_static_L = _sanitize_max_static_L(max_static_L, use_dipoles)
+        model_L = getattr(self._mace, "max_static_L", None)
+        if model_L is None:
+            # Models from before max_static_L: use_quadrupoles=True predicts
+            # dipoles and quadrupoles, older models dipoles only.
+            model_L = 2 if getattr(self._mace, "use_quadrupoles", False) else 1
+        max_static_L = _sanitize_static_multipoles(static_multipoles)
+        if max_static_L is None:
+            max_static_L = model_L
+        elif max_static_L > model_L:
+            raise ValueError(
+                f"static_multipoles='{static_multipoles}' requested, but the "
+                f"model only predicts {_STATIC_MULTIPOLES[model_L]}"
+            )
+        self.max_static_L: int = int(max_static_L)
         self._flexible_alpha = _sanitize_alpha_mode(alpha_mode) == "flexible"
         # Models without the k_alpha head return k_alpha = 1, which would
         # silently give fixed polarizabilities.

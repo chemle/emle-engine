@@ -61,22 +61,13 @@ parser.add_argument(
     help="Total charge of the QM region",
 )
 parser.add_argument(
-    "--max-static-L",
-    type=int,
-    choices=[0, 1, 2],
-    default=0,
-    help="Highest static multipole order to include: 0 = charges only, "
-    "1 = +dipoles, 2 = +quadrupoles. Orders above 0 require the "
+    "--static-multipoles",
+    choices=["charges", "dipoles", "quadrupoles"],
+    help="The static atomic multipoles to include: charges, dipoles (charges "
+    "and dipoles) or quadrupoles (charges, dipoles and quadrupoles). Defaults "
+    "to everything the model predicts. Dipoles and quadrupoles require the "
     "emle-mace backend.",
 )
-parser.add_argument(
-    "--use-dipoles",
-    action="store_const",
-    const=True,
-    default=None,
-    help="Deprecated, use --max-static-L 1",
-)
-
 parser.add_argument(
     "--start",
     type=int,
@@ -96,16 +87,13 @@ import scipy.io
 from emle.models import EMLE
 from emle._analyzer import EMLEAnalyzer
 from emle._orca_parser import ORCAParser
-from emle.models._utils import _sanitize_max_static_L
-
-args.max_static_L = _sanitize_max_static_L(args.max_static_L, args.use_dipoles)
 
 if args.backend == "deepmd" and not args.deepmd_model:
     parser.error("--deepmd-model is required when backend='deepmd'")
 if args.backend in ("mace", "emle-mace") and not args.mace_model:
     parser.error("--mace-model is required when backend is 'mace' or 'emle-mace'")
-if args.max_static_L > 0 and args.backend != "emle-mace":
-    parser.error("--max-static-L > 0 is only supported with the emle-mace backend")
+if args.static_multipoles not in (None, "charges") and args.backend != "emle-mace":
+    parser.error("--static-multipoles beyond charges requires the emle-mace backend")
 
 backend = None
 if args.backend == "torchani":
@@ -124,7 +112,7 @@ elif args.backend == "emle-mace":
         emle_model=args.emle_model,
         mace_model=args.mace_model,
         qm_charge=args.q_total,
-        max_static_L=args.max_static_L,
+        static_multipoles=args.static_multipoles,
         alpha_mode=args.alpha_mode,
     )
 
@@ -147,7 +135,6 @@ analyzer = EMLEAnalyzer(
     backend,
     orca_parser,
     args.q_total,
-    max_static_L=args.max_static_L,
     start=args.start,
     end=args.end,
 )
@@ -165,10 +152,10 @@ result = {
     "mu_vac_emle": analyzer.mu_vac,
     "mu_induced_emle": analyzer.mu_induced,
 }
-if args.max_static_L >= 1:
+if analyzer.max_static_L >= 1:
     result["mu_emle"] = analyzer.mu
     result["E_static_mu_emle"] = analyzer.e_static_mu
-if args.max_static_L >= 2:
+if analyzer.max_static_L >= 2:
     result["theta_emle"] = analyzer.theta
     result["E_static_theta_emle"] = analyzer.e_static_theta
 
@@ -186,11 +173,11 @@ if orca_parser:
             "E_static_mbis": analyzer.e_static_mbis,
         }
     )
-    if args.max_static_L >= 1:
+    if analyzer.max_static_L >= 1:
         result["mu_qm"] = orca_parser.mbis["mu"]
         if "e_static_mbis_mu" in analyzer.__dict__:
             result["E_static_mbis_mu"] = analyzer.e_static_mbis_mu
-    if args.max_static_L >= 2:
+    if analyzer.max_static_L >= 2:
         result["theta_qm"] = orca_parser.mbis["theta"]
         if "e_static_mbis_theta" in analyzer.__dict__:
             result["E_static_mbis_theta"] = analyzer.e_static_mbis_theta

@@ -96,16 +96,14 @@ def _build_parser():
         )
     )
     p.add_argument(
-        "--max-static-L", type=int, choices=[0, 1, 2], default=0,
+        "--static-multipoles", choices=["charges", "dipoles", "quadrupoles"],
         help=(
-            "Highest static multipole order included in the electrostatic "
-            "energy: 0 = charges only, 1 = +dipoles, 2 = +quadrupoles. "
-            "Orders above 0 are only valid with --backend=emle-mace."
+            "The static atomic multipoles in the electrostatic energy: "
+            "charges, dipoles (charges and dipoles) or quadrupoles (charges, "
+            "dipoles and quadrupoles). Defaults to everything the model "
+            "predicts. Dipoles and quadrupoles are only valid with "
+            "--backend=emle-mace."
         )
-    )
-    p.add_argument(
-        "--use-dipoles", action="store_const", const=True, default=None,
-        help="Deprecated, use --max-static-L 1.",
     )
     p.add_argument(
         "--deepmd-model", type=str, required=False,
@@ -151,8 +149,8 @@ def main(argv=None):
     if args.get("qm_charge") is None:
         args["qm_charge"] = 0
 
-    if args.get("max_static_L") and args["backend"] != "emle-mace":
-        parser.error("--max-static-L > 0 is only valid with --backend=emle-mace")
+    if args.get("static_multipoles") not in (None, "charges") and args["backend"] != "emle-mace":
+        parser.error("--static-multipoles beyond charges is only valid with --backend=emle-mace")
 
     args["mm_charges"] = _parse_float_list(args.get("mm_charges"), "mm_charges")
 

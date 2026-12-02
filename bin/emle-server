@@ -49,11 +49,7 @@ except:
 model = os.getenv("EMLE_MODEL")
 method = os.getenv("EMLE_METHOD")
 alpha_mode = os.getenv("EMLE_ALPHA_MODE")
-max_static_L = int(os.getenv("EMLE_MAX_STATIC_L", "0"))
-try:
-    use_dipoles = strtobool(os.getenv("EMLE_USE_DIPOLES"))
-except:
-    use_dipoles = None
+static_multipoles = os.getenv("EMLE_STATIC_MULTIPOLES")
 mm_charges = os.getenv("EMLE_MM_CHARGES")
 try:
     num_clients = int(os.getenv("EMLE_NUM_CLIENTS"))
@@ -153,8 +149,7 @@ env = {
     "model": model,
     "method": method,
     "alpha_mode": alpha_mode,
-    "max_static_L": max_static_L,
-    "use_dipoles": use_dipoles,
+    "static_multipoles": static_multipoles,
     "mm_charges": mm_charges,
     "num_clients": num_clients,
     "backend": backend,
@@ -236,20 +231,15 @@ parser.add_argument(
     required=False,
 )
 parser.add_argument(
-    "--max-static-L",
-    type=int,
+    "--static-multipoles",
+    type=str,
     help=(
-        "the highest static multipole order: 0 = charges only, "
-        "1 = +dipoles, 2 = +quadrupoles (emle-mace backend only)"
+        "the static atomic multipoles in the embedding: charges, dipoles "
+        "(charges and dipoles) or quadrupoles (charges, dipoles and "
+        "quadrupoles); defaults to everything the model predicts "
+        "(emle-mace backend only)"
     ),
-    choices=[0, 1, 2],
-    required=False,
-)
-parser.add_argument(
-    "--use-dipoles",
-    action="store_const",
-    const=True,
-    help="deprecated, use --max-static-L 1",
+    choices=["charges", "dipoles", "quadrupoles"],
     required=False,
 )
 parser.add_argument(

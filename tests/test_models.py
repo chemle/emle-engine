@@ -2003,31 +2003,38 @@ def test_emle_mace_flexible_alpha_requires_head():
         MACEEMLEJoint(mace_model=MACE_EMLE_MODEL, alpha_mode="flexible")
 
 
-def test_max_static_L_use_dipoles_alias():
+def test_static_multipoles():
     """
-    Check that the deprecated use_dipoles flag maps onto max_static_L.
+    Check the static_multipoles option and its resolution against the model.
     """
-    from emle.models._utils import _sanitize_max_static_L
+    from emle.models._utils import _sanitize_static_multipoles
 
-    assert _sanitize_max_static_L(0) == 0
-    assert _sanitize_max_static_L(2) == 2
-    assert _sanitize_max_static_L(0, use_dipoles=True) == 1
-    assert _sanitize_max_static_L(2, use_dipoles=True) == 2
-    assert _sanitize_max_static_L(1, use_dipoles=False) == 1
-    # A bool in place of max_static_L is a positional use_dipoles.
-    assert _sanitize_max_static_L(True) == 1
-    assert _sanitize_max_static_L(False) == 0
-    for bad in (3, -1, None, "1"):
+    assert _sanitize_static_multipoles(None) is None
+    assert _sanitize_static_multipoles("charges") == 0
+    assert _sanitize_static_multipoles("Dipoles") == 1
+    assert _sanitize_static_multipoles("quadrupoles") == 2
+    for bad in (1, True, "octupoles"):
         with pytest.raises(ValueError):
-            _sanitize_max_static_L(bad)
+            _sanitize_static_multipoles(bad)
 
-    # max_static_L sits in the old use_dipoles slot, followed by the same
-    # arguments as before, so positional calls keep working.
-    import inspect
-    from emle.calculator import EMLECalculator
 
-    params = list(inspect.signature(EMLECalculator.__init__).parameters)
-    assert params[4:6] == ["max_static_L", "qm_charge"]
-    params = list(inspect.signature(MACEEMLEJoint.__init__).parameters)
-    i = params.index("max_static_L")
-    assert params[i - 1 : i + 2] == ["mace_model", "max_static_L", "cutoff"]
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+@pytest.mark.skipif(not has_emle_mace_model, reason="Test emle-mace model not found")
+def test_emle_mace_static_multipoles_follow_model():
+    """
+    Check that MACEEMLEJoint uses the multipoles the model predicts by default
+    and rejects requests for more.
+    """
+    try:
+        model = MACEEMLEJoint(mace_model=MACE_EMLE_MODEL)
+    except RuntimeError as e:
+        pytest.skip(f"MACEEMLEJoint model unavailable: {e}")
+
+    # The test model predates max_static_L and quadrupoles, so it predicts dipoles.
+    assert model.max_static_L == 1
+    model = MACEEMLEJoint(mace_model=MACE_EMLE_MODEL, static_multipoles="charges")
+    assert model.max_static_L == 0
+    with pytest.raises(ValueError, match="only predicts dipoles"):
+        MACEEMLEJoint(mace_model=MACE_EMLE_MODEL, static_multipoles="quadrupoles")

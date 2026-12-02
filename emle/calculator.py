@@ -24,7 +24,7 @@ import ase.io as _ase_io
 import torch as _torch
 
 from .models import EMLE as _EMLE
-from .models._utils import _sanitize_alpha_mode, _sanitize_max_static_L
+from .models._utils import _sanitize_alpha_mode, _sanitize_static_multipoles
 from ._backends._backend import _check_supported
 
 from emle._units import (
@@ -64,7 +64,7 @@ class EMLECalculator:
         model=None,
         method="electrostatic",
         alpha_mode="fixed",
-        max_static_L=0,
+        static_multipoles=None,
         qm_charge=0,
         mult=1,
         backend="torchani",
@@ -103,7 +103,6 @@ class EMLECalculator:
         log_level="ERROR",
         log_file=None,
         save_settings=False,
-        use_dipoles=None,
     ):
         """
         Constructor
@@ -149,15 +148,12 @@ class EMLECalculator:
                     by the MACE-predicted per-atom correction 'k_alpha'
                     (requires a MACE model trained with the k_alpha head).
 
-        max_static_L: int
-            Highest static multipole order included in the electrostatic
-            embedding: 0 = charges only, 1 = also static atomic dipoles,
-            2 = also static atomic quadrupoles. Orders above 0 are only
-            supported with the 'emle-mace' backend.
-
-        use_dipoles: bool
-            Deprecated, use max_static_L=1 instead. When True, max_static_L is
-            raised to at least 1.
+        static_multipoles: str
+            The static atomic multipoles in the electrostatic embedding:
+            "charges", "dipoles" (charges and dipoles) or "quadrupoles"
+            (charges, dipoles and quadrupoles). None uses everything the
+            model predicts. Dipoles and quadrupoles require the 'emle-mace'
+            backend.
 
         qm_charge: int
             The charge on the QM region. This is required when using an
@@ -548,15 +544,15 @@ class EMLECalculator:
             self._backend = None
 
         try:
-            max_static_L = _sanitize_max_static_L(max_static_L, use_dipoles)
+            max_static_L = _sanitize_static_multipoles(static_multipoles)
         except ValueError as e:
             _logger.error(str(e))
             raise
-        if max_static_L > 0 and not _base_is_emle_mace:
-            msg = "Static multipoles (max_static_L > 0) can only be used with an emle-mace base backend"
+        if max_static_L and not _base_is_emle_mace:
+            msg = "Static dipoles and quadrupoles can only be used with an emle-mace base backend"
             _logger.error(msg)
             raise ValueError(msg)
-        self._max_static_L = max_static_L
+        self._static_multipoles = static_multipoles
 
         # Validate the external backend.
         if external_backend is not None:
@@ -743,7 +739,9 @@ class EMLECalculator:
                             emle_method=method,
                             # The delta backend runs without MM atoms, so
                             # multipoles and alpha_mode only matter for the base.
-                            max_static_L=self._max_static_L if not self._backends else 0,
+                            static_multipoles=(
+                                static_multipoles if not self._backends else None
+                            ),
                             alpha_mode=alpha_mode if not self._backends else "fixed",
                             mm_charges=self._mm_charges,
                             qm_charge=self._qm_charge,
@@ -1069,7 +1067,7 @@ class EMLECalculator:
             "model": None if model is None else self._model,
             "method": self._method,
             "alpha_mode": self._alpha_mode,
-            "max_static_L": self._max_static_L,
+            "static_multipoles": self._static_multipoles,
             "qm_charge": self._qm_charge,
             "mult": self._mult,
             "backend": self._backend,

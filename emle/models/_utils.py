@@ -32,20 +32,21 @@ def _sanitize_alpha_mode(alpha_mode, default="fixed"):
     return alpha_mode
 
 
-def _sanitize_max_static_L(max_static_L, use_dipoles=None):
-    # max_static_L took the place of use_dipoles, so a bool here is a
-    # positional use_dipoles from the old signature.
-    if isinstance(max_static_L, bool):
-        use_dipoles, max_static_L = max_static_L, 0
-    if max_static_L not in (0, 1, 2):
+_STATIC_MULTIPOLES = ("charges", "dipoles", "quadrupoles")
+
+
+def _sanitize_static_multipoles(static_multipoles):
+    # Returns the multipole order (0, 1 or 2), or None for "whatever the model predicts".
+    if static_multipoles is None:
+        return None
+    if (
+        not isinstance(static_multipoles, str)
+        or static_multipoles.lower() not in _STATIC_MULTIPOLES
+    ):
         raise ValueError(
-            "'max_static_L' must be 0 (charges), 1 (+dipoles) or 2 (+quadrupoles)"
+            f"'static_multipoles' must be None or one of {_STATIC_MULTIPOLES}"
         )
-    if use_dipoles is not None:
-        _logger.warning("'use_dipoles' is deprecated; use 'max_static_L=1' instead.")
-        if use_dipoles and max_static_L == 0:
-            max_static_L = 1
-    return int(max_static_L)
+    return _STATIC_MULTIPOLES.index(static_multipoles.lower())
 
 
 def _get_neighbor_pairs(

@@ -12,7 +12,7 @@ from typing import List, Optional, Tuple, Union
 import torch as _torch
 from torch import Tensor as _Tensor
 
-from .models._utils import _sanitize_alpha_mode, _sanitize_max_static_L
+from .models._utils import _sanitize_alpha_mode, _sanitize_static_multipoles
 
 
 class _CustomMLMMWrapper(_torch.nn.Module):
@@ -114,8 +114,7 @@ class EMLECompiler:
         ani2x_model_index: Optional[int] = None,
         mace_model: Optional[str] = None,
         deepmd_model: Optional[str] = None,
-        max_static_L: int = 0,
-        use_dipoles: Optional[bool] = None,
+        static_multipoles: Optional[str] = None,
         device: Optional[str] = None,
     ):
         """
@@ -165,15 +164,12 @@ class EMLECompiler:
             ``.pb`` models are not scriptable and must be used through the
             runtime DeePMD backend.
 
-        max_static_L : int
-            Only relevant for ``backend="emle-mace"``. Highest static
-            multipole order included in the electrostatic energy: 0 =
-            charges only, 1 = +dipoles, 2 = +quadrupoles. Must be 0 for any
-            other backend.
-
-        use_dipoles : bool, optional
-            Deprecated, use ``max_static_L=1`` instead. When ``True``,
-            ``max_static_L`` is raised to at least 1.
+        static_multipoles : str, optional
+            The static atomic multipoles in the electrostatic energy:
+            ``"charges"``, ``"dipoles"`` (charges and dipoles) or
+            ``"quadrupoles"`` (charges, dipoles and quadrupoles). ``None``
+            uses everything the model predicts. Dipoles and quadrupoles are
+            only valid for ``backend="emle-mace"``.
 
         device : str, optional
             ``"cpu"`` or ``"cuda"``. Defaults to CPU.
@@ -184,9 +180,10 @@ class EMLECompiler:
                 f"Supported backends for compilation: {self._supported_backends}"
             )
 
-        max_static_L = _sanitize_max_static_L(max_static_L, use_dipoles)
-        if max_static_L > 0 and backend != "emle-mace":
-            raise ValueError("'max_static_L' > 0 is only valid for backend='emle-mace'.")
+        if _sanitize_static_multipoles(static_multipoles) and backend != "emle-mace":
+            raise ValueError(
+                "Static dipoles and quadrupoles are only valid for backend='emle-mace'."
+            )
 
         alpha_mode = _sanitize_alpha_mode(alpha_mode)
 
@@ -201,7 +198,7 @@ class EMLECompiler:
             ani2x_model_index=ani2x_model_index,
             mace_model=mace_model,
             deepmd_model=deepmd_model,
-            max_static_L=max_static_L,
+            static_multipoles=static_multipoles,
         )
 
     def _build_composite(
@@ -216,7 +213,7 @@ class EMLECompiler:
         ani2x_model_index,
         mace_model,
         deepmd_model,
-        max_static_L,
+        static_multipoles,
     ):
         if backend == "torchani":
             from .models import ANI2xEMLE
@@ -254,7 +251,7 @@ class EMLECompiler:
                 mm_charges=mm_charges,
                 qm_charge=qm_charge,
                 mace_model=mace_model,
-                max_static_L=max_static_L,
+                static_multipoles=static_multipoles,
                 device=self._device,
             )
 
