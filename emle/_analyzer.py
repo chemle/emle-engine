@@ -204,9 +204,7 @@ class EMLEAnalyzer:
             self.mu_vac = self.mu_vac + _torch.sum(self.mu, dim=1)
 
         mask = (self.atomic_numbers > 0).unsqueeze(-1)
-        mesh_data = emle_base._get_mesh_data(
-            qm_xyz_bohr, pc_xyz_bohr, self.s, mask, with_T2=max_static_L >= 2
-        )
+        mesh_data = emle_base._get_mesh_data(qm_xyz_bohr, pc_xyz_bohr, self.s, mask)
         self.e_static = (
             emle_base.get_static_energy(
                 self.q_core, self.q_val, self.pc_charges, mesh_data

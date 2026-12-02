@@ -55,7 +55,7 @@ def _call(xyz_qm, xyz_mm, s, q_core, q_val, mu, Q, charges_mm):
     mask = torch.ones(1, A, M, dtype=torch.bool)
     mesh = EMLEBase._get_mesh_data(
         torch.tensor(xyz_qm)[None], torch.tensor(xyz_mm)[None],
-        torch.tensor(s)[None], mask, with_T2=True,
+        torch.tensor(s)[None], mask,
     )
     return EMLEBase.get_static_energy(
         torch.tensor(q_core)[None], torch.tensor(q_val)[None],

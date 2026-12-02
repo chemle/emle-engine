@@ -681,9 +681,7 @@ class EMLE(_torch.nn.Module):
                     E_ind = _torch.zeros_like(E_static)
                 return _torch.stack((E_static, E_ind), dim=0)
 
-        mesh_data = self._emle_base._get_mesh_data(
-            xyz_qm_bohr, xyz_mm_bohr, s, mask, theta is not None
-        )
+        mesh_data = self._emle_base._get_mesh_data(xyz_qm_bohr, xyz_mm_bohr, s, mask)
         E_static = self._emle_base.get_static_energy(
             q_core, q_val, self._charges_mm, mesh_data, mu, theta
         )

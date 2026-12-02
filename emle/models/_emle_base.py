@@ -774,7 +774,7 @@ class EMLEBase(_torch.nn.Module):
         q_core: Tensor,
         q_val: Tensor,
         charges_mm: Tensor,
-        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor, Tensor],
+        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         mu: Optional[Tensor] = None,
         theta: Optional[Tensor] = None,
     ) -> Tensor:
@@ -816,7 +816,9 @@ class EMLEBase(_torch.nn.Module):
             vpot_mu = EMLEBase._get_vpot_mu(mu, mesh_data[2])
             vpot_static = vpot_static + vpot_mu
         if theta is not None:
-            vpot_theta = EMLEBase._get_vpot_theta(theta, mesh_data[4])
+            vpot_theta = EMLEBase._get_vpot_theta(
+                theta, mesh_data[0], mesh_data[2], mesh_data[3]
+            )
             vpot_static = vpot_static + vpot_theta
         return _torch.sum(vpot_static * charges_mm, dim=1)
 
@@ -825,7 +827,7 @@ class EMLEBase(_torch.nn.Module):
         A_thole: Tensor,
         charges_mm: Tensor,
         s: Tensor,
-        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor, Tensor],
+        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         mask: Tensor,
     ) -> Tensor:
         """
@@ -862,7 +864,7 @@ class EMLEBase(_torch.nn.Module):
     @staticmethod
     def _get_mu_ind(
         A: Tensor,
-        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor, Tensor],
+        mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         q: Tensor,
         s: Tensor,
         mask: Tensor,
@@ -985,15 +987,14 @@ class EMLEBase(_torch.nn.Module):
         return -_torch.sum(T1 * mu.unsqueeze(2), dim=(1, 3))
 
     @staticmethod
-    def _get_vpot_theta(theta: Tensor, T2: Tensor) -> Tensor:
+    def _get_vpot_theta(theta: Tensor, r_inv: Tensor, T1: Tensor, r: Tensor) -> Tensor:
         """
         Internal method to calculate the electrostatic potential generated
         by atomic quadrupoles.
 
         The potential at an MM site from a Cartesian quadrupole theta at
-        displacement rr is theta_ab (3 rr_a rr_b - r^2 delta_ab) / (2 r^5), i.e.
-        theta contracted with the kernel T2 = (3 rr rr - r^2 I) / (2 r^5)
-        built in _get_mesh_data.
+        displacement rr is theta_ab (3 rr_a rr_b - r^2 delta_ab) / (2 r^5).
+        Since T1 = -rr / r^3, rr_a rr_b / r^5 = r T1_a T1_b.
 
         Parameters
         ----------
@@ -1001,8 +1002,14 @@ class EMLEBase(_torch.nn.Module):
         theta: torch.Tensor (N_BATCH, MAX_QM_ATOMS, 3, 3)
             Atomic quadrupoles (symmetric, traceless).
 
-        T2: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS, 3, 3)
-            T2 tensor for QM atoms over MM atom positions.
+        r_inv: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS)
+            Inverse distances, zero for excluded pairs.
+
+        T1: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS, 3)
+            T1 tensor, zero for excluded pairs.
+
+        r: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS)
+            Distances.
 
         Returns
         -------
@@ -1010,7 +1017,9 @@ class EMLEBase(_torch.nn.Module):
         result: torch.Tensor (N_BATCH, MAX_MM_ATOMS)
             Electrostatic potential over MM atoms.
         """
-        return _torch.einsum("ijab,ijkab->ik", theta, T2)
+        return 1.5 * _torch.einsum(
+            "ijab,ijka,ijkb,ijk->ik", theta, T1, T1, r
+        ) - 0.5 * _torch.einsum("ijaa,ijk->ik", theta, r_inv**3)
 
     @staticmethod
     def _get_mesh_data(
@@ -1018,8 +1027,7 @@ class EMLEBase(_torch.nn.Module):
         xyz_mesh: Tensor,
         s: Tensor,
         mask: Tensor,
-        with_T2: bool = False,
-    ) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+    ) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
         """
         Internal method, calculates mesh_data object.
 
@@ -1038,17 +1046,12 @@ class EMLEBase(_torch.nn.Module):
         mask: torch.Tensor (N_BATCH, MAX_QM_ATOMS)
             Mask for padded coordinates.
 
-        with_T2: bool
-            Whether to calculate the T2 tensor, which is only needed for
-            static atomic quadrupoles.
-
         Returns
         -------
 
-        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
-            The inverse distances, the Slater T0 tensor, the T1 tensor, the
-            distances and the T2 tensor (empty unless with_T2 is True). Pairs
-            at zero distance are excluded.
+        result: Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+            The inverse distances, the Slater T0 tensor, the T1 tensor and the
+            distances. Pairs at zero distance are excluded.
         """
         rr = xyz_mesh.unsqueeze(1) - xyz.unsqueeze(2)
         r2 = (rr * rr).sum(-1)
@@ -1062,20 +1065,7 @@ class EMLEBase(_torch.nn.Module):
         T0_slater = _torch.where(pair, EMLEBase._get_T0_slater(r, s), 0.0)
         T1 = rr * (-(r_inv**3)).unsqueeze(-1)
 
-        if with_T2:
-            # Cartesian charge-quadrupole kernel (3 rr rr - r^2 I) / (2 r^5).
-            # r_inv is zero on excluded pairs, so T2 vanishes there.
-            r_inv5 = (r_inv**5).unsqueeze(-1).unsqueeze(-1)
-            eye = _torch.eye(3, device=rr.device, dtype=rr.dtype)
-            T2 = (
-                0.5
-                * (3.0 * rr.unsqueeze(-1) * rr.unsqueeze(-2) - (r * r)[..., None, None] * eye)
-                * r_inv5
-            )
-        else:
-            T2 = _torch.empty(0, device=rr.device, dtype=rr.dtype)
-
-        return r_inv, T0_slater, T1, r, T2
+        return r_inv, T0_slater, T1, r
 
     @staticmethod
     def _get_f1_slater(r: Tensor, s: Tensor) -> Tensor:
