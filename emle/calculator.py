@@ -495,16 +495,16 @@ class EMLECalculator:
             raise ValueError(msg)
         self._mult = mult
 
-        # Create the EMLE model instance. For the 'emle-mace' backend the
-        # base's alpha machinery is bypassed (a_Thole, k_Z and k_alpha come
-        # from the MACE model), so the internal EMLE always runs in fixed
-        # mode and alpha_mode is handled by MACEEMLEJoint instead.
-        _backend_list = backend if isinstance(backend, (tuple, list)) else [backend]
-        _has_emle_mace = "emle-mace" in [str(b).lower() for b in _backend_list]
+        # Create the EMLE model instance. With an 'emle-mace' base backend
+        # alpha_mode is handled by MACEEMLEJoint, so the internal EMLE is fixed.
+        _base_backend = backend[0] if isinstance(backend, (tuple, list)) else backend
+        _base_is_emle_mace = (
+            str(_base_backend).lower().replace(" ", "").split(",")[0] == "emle-mace"
+        )
         self._emle = _EMLE(
             model=model,
             method=method,
-            alpha_mode="fixed" if _has_emle_mace else alpha_mode,
+            alpha_mode="fixed" if _base_is_emle_mace else alpha_mode,
             mm_charges=self._mm_charges,
             qm_charge=self._qm_charge,
             device=self._device,
@@ -552,13 +552,10 @@ class EMLECalculator:
         except ValueError as e:
             _logger.error(str(e))
             raise
-        if max_static_L > 0:
-            for backend in formatted_backends:
-                if backend != "emle-mace":
-                    msg = "Static multipoles (max_static_L > 0) can only be used with emle-mace backend"
-                    _logger.error(msg)
-                    raise ValueError(msg)
-
+        if max_static_L > 0 and not _base_is_emle_mace:
+            msg = "Static multipoles (max_static_L > 0) can only be used with an emle-mace base backend"
+            _logger.error(msg)
+            raise ValueError(msg)
         self._max_static_L = max_static_L
 
         # Validate the external backend.
@@ -744,8 +741,10 @@ class EMLECalculator:
                         mace_emle = _MACEEMLE(
                             emle_model=model,
                             emle_method=method,
-                            max_static_L=self._max_static_L,
-                            alpha_mode=alpha_mode,
+                            # The delta backend runs without MM atoms, so
+                            # multipoles and alpha_mode only matter for the base.
+                            max_static_L=self._max_static_L if not self._backends else 0,
+                            alpha_mode=alpha_mode if not self._backends else "fixed",
                             mm_charges=self._mm_charges,
                             qm_charge=self._qm_charge,
                             mace_model=mace_model,
@@ -1062,7 +1061,7 @@ class EMLECalculator:
         self._method = self._emle._method
         self._alpha_mode = (
             _sanitize_alpha_mode(alpha_mode)
-            if _has_emle_mace
+            if _base_is_emle_mace
             else self._emle._alpha_mode
         )
         # Store the settings as a dictionary.
