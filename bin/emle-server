@@ -19,6 +19,7 @@ from emle._socket import Socket
 DEPRECATED_OPTIONS = {
     "rascal_model": "the Rascal backend has been removed",
     "atomic_numbers": "it is no longer used",
+    "use_dipoles": "it has been replaced by static_multipoles",
 }
 
 
