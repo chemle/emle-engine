@@ -1,6 +1,11 @@
 Changelog
 =========
 
+[2.3.0](https://github.com/chemle/emle-engine/compare/v2.2.0...v2.3.0) - XXXX
+-----------------------------------------------------------------------------
+
+* Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
+
 [2.2.0](https://github.com/chemle/emle-engine/compare/v2.1.0...v2.2.0) - Dec 2026
 -----------------------------------------------------------------------------
 
