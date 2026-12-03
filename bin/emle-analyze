@@ -61,9 +61,12 @@ parser.add_argument(
     help="Total charge of the QM region",
 )
 parser.add_argument(
-    "--use-dipoles",
-    action="store_true",
-    help="Whether to include static atomic dipoles",
+    "--static-multipoles",
+    choices=["charges", "dipoles", "quadrupoles"],
+    help="The static atomic multipoles to include: charges, dipoles (charges "
+    "and dipoles) or quadrupoles (charges, dipoles and quadrupoles). Defaults "
+    "to everything the model predicts. Dipoles and quadrupoles require the "
+    "emle-mace backend.",
 )
 parser.add_argument(
     "--start",
@@ -89,6 +92,8 @@ if args.backend == "deepmd" and not args.deepmd_model:
     parser.error("--deepmd-model is required when backend='deepmd'")
 if args.backend in ("mace", "emle-mace") and not args.mace_model:
     parser.error("--mace-model is required when backend is 'mace' or 'emle-mace'")
+if args.static_multipoles not in (None, "charges") and args.backend != "emle-mace":
+    parser.error("--static-multipoles beyond charges requires the emle-mace backend")
 
 backend = None
 if args.backend == "torchani":
@@ -107,6 +112,8 @@ elif args.backend == "emle-mace":
         emle_model=args.emle_model,
         mace_model=args.mace_model,
         qm_charge=args.q_total,
+        static_multipoles=args.static_multipoles,
+        alpha_mode=args.alpha_mode,
     )
 
 elif args.backend == "deepmd":
@@ -114,7 +121,8 @@ elif args.backend == "deepmd":
 
     backend = DeePMD(args.deepmd_model)
 
-emle_base = EMLE(model=args.emle_model, alpha_mode=args.alpha_mode)._emle_base
+base_alpha_mode = "fixed" if args.backend == "emle-mace" else args.alpha_mode
+emle_base = EMLE(model=args.emle_model, alpha_mode=base_alpha_mode)._emle_base
 
 orca_parser = None
 if args.orca_tarball:
@@ -127,7 +135,6 @@ analyzer = EMLEAnalyzer(
     backend,
     orca_parser,
     args.q_total,
-    args.use_dipoles,
     start=args.start,
     end=args.end,
 )
@@ -145,9 +152,12 @@ result = {
     "mu_vac_emle": analyzer.mu_vac,
     "mu_induced_emle": analyzer.mu_induced,
 }
-if args.use_dipoles:
+if analyzer.max_static_L >= 1:
     result["mu_emle"] = analyzer.mu
     result["E_static_mu_emle"] = analyzer.e_static_mu
+if analyzer.max_static_L >= 2:
+    result["theta_emle"] = analyzer.theta
+    result["E_static_theta_emle"] = analyzer.e_static_theta
 
 if orca_parser:
     result.update(
@@ -163,13 +173,19 @@ if orca_parser:
             "E_static_mbis": analyzer.e_static_mbis,
         }
     )
-    if args.use_dipoles:
+    if analyzer.max_static_L >= 1:
         result["mu_qm"] = orca_parser.mbis["mu"]
+        if "e_static_mbis_mu" in analyzer.__dict__:
+            result["E_static_mbis_mu"] = analyzer.e_static_mbis_mu
+    if analyzer.max_static_L >= 2:
+        result["theta_qm"] = orca_parser.mbis["theta"]
+        if "e_static_mbis_theta" in analyzer.__dict__:
+            result["E_static_mbis_theta"] = analyzer.e_static_mbis_theta
 
 if args.backend:
     result["E_vac_emle"] = analyzer.e_backend
     result["grad_vac_emle"] = analyzer.grad_backend
-if args.alpha:
+if args.alpha and orca_parser:
     result["alpha_qm"] = orca_parser.alpha
 
 scipy.io.savemat(args.output, result)

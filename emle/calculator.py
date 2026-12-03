@@ -24,6 +24,7 @@ import ase.io as _ase_io
 import torch as _torch
 
 from .models import EMLE as _EMLE
+from .models._utils import _sanitize_alpha_mode, _sanitize_static_multipoles
 from ._backends._backend import _check_supported
 
 from emle._units import (
@@ -63,7 +64,7 @@ class EMLECalculator:
         model=None,
         method="electrostatic",
         alpha_mode="fixed",
-        use_dipoles=False,
+        static_multipoles=None,
         qm_charge=0,
         mult=1,
         backend="torchani",
@@ -140,11 +141,19 @@ class EMLECalculator:
                 "fixed":
                     one volume scaling factor is used for each species
                 "flexible":
-                    scaling factors are obtained with GPR using the values learned
-                    for each reference environment
+                    the scaling factors are environment dependent. For GPR
+                    backends they are obtained with GPR using the values
+                    learned for each reference environment; for the
+                    'emle-mace' backend the per-species factor is multiplied
+                    by the MACE-predicted per-atom correction 'k_alpha'
+                    (requires a MACE model trained with the k_alpha head).
 
-        use_dipoles: bool
-            Whether static atomic dipoles should be used
+        static_multipoles: str
+            The static atomic multipoles in the electrostatic embedding:
+            "charges", "dipoles" (charges and dipoles) or "quadrupoles"
+            (charges, dipoles and quadrupoles). None uses everything the
+            model predicts. Dipoles and quadrupoles require the 'emle-mace'
+            backend.
 
         qm_charge: int
             The charge on the QM region. This is required when using an
@@ -482,11 +491,16 @@ class EMLECalculator:
             raise ValueError(msg)
         self._mult = mult
 
-        # Create the EMLE model instance.
+        # Create the EMLE model instance. With an 'emle-mace' base backend
+        # alpha_mode is handled by MACEEMLEJoint, so the internal EMLE is fixed.
+        _base_backend = backend[0] if isinstance(backend, (tuple, list)) else backend
+        _base_is_emle_mace = (
+            str(_base_backend).lower().replace(" ", "").split(",")[0] == "emle-mace"
+        )
         self._emle = _EMLE(
             model=model,
             method=method,
-            alpha_mode=alpha_mode,
+            alpha_mode="fixed" if _base_is_emle_mace else alpha_mode,
             mm_charges=self._mm_charges,
             qm_charge=self._qm_charge,
             device=self._device,
@@ -529,14 +543,16 @@ class EMLECalculator:
         else:
             self._backend = None
 
-        if use_dipoles:
-            for backend in formatted_backends:
-                if backend != "emle-mace":
-                    msg = f"Static dipoles can only be used with emle-mace backend"
-                    _logger.error(msg)
-                    raise ValueError(msg)
-
-        self._use_dipoles = use_dipoles
+        try:
+            max_static_L = _sanitize_static_multipoles(static_multipoles)
+        except ValueError as e:
+            _logger.error(str(e))
+            raise
+        if max_static_L and not _base_is_emle_mace:
+            msg = "Static dipoles and quadrupoles can only be used with an emle-mace base backend"
+            _logger.error(msg)
+            raise ValueError(msg)
+        self._static_multipoles = static_multipoles
 
         # Validate the external backend.
         if external_backend is not None:
@@ -721,7 +737,12 @@ class EMLECalculator:
                         mace_emle = _MACEEMLE(
                             emle_model=model,
                             emle_method=method,
-                            use_dipoles=self._use_dipoles,
+                            # The delta backend runs without MM atoms, so
+                            # multipoles and alpha_mode only matter for the base.
+                            static_multipoles=(
+                                static_multipoles if not self._backends else None
+                            ),
+                            alpha_mode=alpha_mode if not self._backends else "fixed",
                             mm_charges=self._mm_charges,
                             qm_charge=self._qm_charge,
                             mace_model=mace_model,
@@ -1036,12 +1057,17 @@ class EMLECalculator:
         # Get the settings from the internal EMLE model.
         self._model = self._emle._model
         self._method = self._emle._method
-        self._alpha_mode = self._emle._alpha_mode
+        self._alpha_mode = (
+            _sanitize_alpha_mode(alpha_mode)
+            if _base_is_emle_mace
+            else self._emle._alpha_mode
+        )
         # Store the settings as a dictionary.
         self._settings = {
             "model": None if model is None else self._model,
             "method": self._method,
             "alpha_mode": self._alpha_mode,
+            "static_multipoles": self._static_multipoles,
             "qm_charge": self._qm_charge,
             "mult": self._mult,
             "backend": self._backend,

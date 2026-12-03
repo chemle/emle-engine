@@ -32,6 +32,23 @@ def _sanitize_alpha_mode(alpha_mode, default="fixed"):
     return alpha_mode
 
 
+_STATIC_MULTIPOLES = ("charges", "dipoles", "quadrupoles")
+
+
+def _sanitize_static_multipoles(static_multipoles):
+    # Returns the multipole order (0, 1 or 2), or None for "whatever the model predicts".
+    if static_multipoles is None:
+        return None
+    if (
+        not isinstance(static_multipoles, str)
+        or static_multipoles.lower() not in _STATIC_MULTIPOLES
+    ):
+        raise ValueError(
+            f"'static_multipoles' must be None or one of {_STATIC_MULTIPOLES}"
+        )
+    return _STATIC_MULTIPOLES.index(static_multipoles.lower())
+
+
 def _get_neighbor_pairs(
     positions: _torch.Tensor,
     cell: Optional[_torch.Tensor],

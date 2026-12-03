@@ -494,6 +494,13 @@ class EMLE(_torch.nn.Module):
                 'mu': Optional[torch.Tensor] (1, N_QM_ATOMS, 3)
                     Static atomic dipoles (optional; included in the static
                     energy when present).
+                'theta': Optional[torch.Tensor] (1, N_QM_ATOMS, 3, 3)
+                    Static atomic quadrupoles (optional; symmetric traceless
+                    Cartesian, included in the static energy when present).
+                'k_alpha': Optional[torch.Tensor] (1, N_QM_ATOMS)
+                    Per-atom polarizability correction (optional; multiplies the
+                    per-species 'k_Z' ratio in the induced/Thole energy when
+                    present, enabling environment-dependent polarizability).
 
             When None, 's', 'q_core', 'q_val', and the Thole tensor are
             predicted by EMLEBase (original behaviour).
@@ -602,12 +609,18 @@ class EMLE(_torch.nn.Module):
             q_core = external_params["q_core"]
             q_val = external_params["q_val"]
             mu = external_params.get("mu")
+            theta = external_params.get("theta")
 
             xyz_qm_bohr = self._xyz_qm * ANGSTROM_TO_BOHR
             mask = atomic_numbers > 0
 
             species_id = self._emle_base._species_map[atomic_numbers]
             k = external_params["k_Z"][species_id]
+
+            # Flexible alpha: per-atom correction to the per-species ratio.
+            k_alpha = external_params.get("k_alpha")
+            if k_alpha is not None:
+                k = k * k_alpha
 
             r_data = self._emle_base._get_r_data(xyz_qm_bohr, mask)
             A_thole = self._emle_base._get_A_thole(
@@ -620,6 +633,7 @@ class EMLE(_torch.nn.Module):
                 qm_charge,
             )
             mu = None
+            theta = None
 
         # Convert coordinates to Bohr.
         xyz_qm_bohr = self._xyz_qm * ANGSTROM_TO_BOHR
@@ -641,7 +655,7 @@ class EMLE(_torch.nn.Module):
             )
 
         if self._use_fused_ops:
-            if mu is None:
+            if mu is None and theta is None:
                 # Static energy, induced fields and the field of the MM charges
                 # from one fused pass over the QM/MM pairs; the induced energy
                 # is -0.5 mu . F0, with mu = A_thole^-1 fields.
@@ -667,7 +681,7 @@ class EMLE(_torch.nn.Module):
 
         mesh_data = self._emle_base._get_mesh_data(xyz_qm_bohr, xyz_mm_bohr, s, mask)
         E_static = self._emle_base.get_static_energy(
-            q_core, q_val, self._charges_mm, mesh_data, mu
+            q_core, q_val, self._charges_mm, mesh_data, mu, theta
         )
 
         # Compute the induced energy.
