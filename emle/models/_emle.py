@@ -9,7 +9,7 @@ __email__ = "lester.hedges@gmail.com"
 __all__ = ["EMLE"]
 
 import os as _os
-from typing import Dict, Optional, Union
+from typing import Dict, Final, Optional, Union
 
 import numpy as _np
 import scipy.io as _scipy_io
@@ -36,7 +36,7 @@ class EMLE(_torch.nn.Module):
     # A flag for type inference. TorchScript doesn't support inheritance, so
     # we need to check for an object of type torch.nn.Module, and that it has
     # the required _is_emle attribute.
-    _is_emle = True
+    _is_emle: Final[bool] = True
 
     # Store the list of supported species.
     _species = [1, 6, 7, 8, 16]
@@ -592,6 +592,8 @@ class EMLE(_torch.nn.Module):
         elif isinstance(qm_charge, _torch.Tensor):
             if qm_charge.ndim == 0:
                 qm_charge = qm_charge.repeat(batch_size).to(self._device)
+            elif qm_charge.shape[0] != batch_size:
+                raise ValueError("'qm_charge' must have one charge per batch element")
 
         # If there are no point charges, return zeros.
         if xyz_mm.shape[1] == 0:
