@@ -12,7 +12,7 @@ import torch as _torch
 import torchani as _torchani
 
 from torch import Tensor
-from typing import Optional, Tuple
+from typing import Final, Optional, Tuple, Union
 
 from ._emle import EMLE as _EMLE
 from ._utils import _apply_cutoff, _check_elements
@@ -227,7 +227,7 @@ class ANI2xEMLE(_torch.nn.Module):
     # A flag for type inference. TorchScript doesn't support inheritance, so
     # we need to check for an object of type torch.nn.Module, and that it has
     # the required _is_emle attribute.
-    _is_emle = True
+    _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
     __jit_unused_properties__ = ["cutoff", "switch_width"]
@@ -616,7 +616,7 @@ class ANI2xEMLE(_torch.nn.Module):
         xyz_qm: Tensor,
         xyz_mm: Tensor,
         cell: Optional[Tensor] = None,
-        qm_charge: int = 0,
+        qm_charge: Union[int, Tensor] = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
         mm_groups: Optional[Tensor] = None,

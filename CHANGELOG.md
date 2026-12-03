@@ -13,6 +13,7 @@ Changelog
 * Support `alpha_mode="flexible"` for the `emle-mace` backend and `MACEEMLEJoint`, which multiplies the per-species polarisability scaling by the per-atom `k_alpha` predicted by EMLE-MACE models trained with the `k_alpha` head [#121](https://github.com/chemle/emle-engine/pull/121).
 * Write the MBIS quadrupoles to the extXYZ output of `tarball-to-extxyz` when present [#121](https://github.com/chemle/emle-engine/pull/121).
 * Fixed `emle-analyze` crashing with `--alpha` when no ORCA tarball is given [#121](https://github.com/chemle/emle-engine/pull/121).
+* Fixed the models losing their `_is_emle` flag when scripted, so that callers can recognise TorchScript EMLE models. `ANI2xEMLE`, `MACEEMLE` and `MACEEMLEJoint` now accept a tensor `qm_charge`, with a charge for each batch element, when scripted, and `MACEEMLE` and `MACEEMLEJoint` no longer fail when passed one [#127](https://github.com/chemle/emle-engine/pull/127).
 
 [2.1.0](https://github.com/chemle/emle-engine/compare/v2.0.3...v2.1.0) - Nov 2026
 -----------------------------------------------------------------------------

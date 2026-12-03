@@ -12,7 +12,7 @@ import io as _io
 import os as _os
 import torch as _torch
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Final, List, Optional, Tuple, Union
 
 from ._emle import EMLE as _EMLE
 from ._utils import _apply_cutoff, _check_elements, _get_neighbor_pairs
@@ -165,6 +165,23 @@ def _get_node_attrs(
     return (index.unsqueeze(-1) == elements).to(dtype)
 
 
+def _batch_charge(
+    qm_charge: Union[int, Tensor], i: int, num_batches: int
+) -> Union[int, Tensor]:
+    """
+    Get the charge on the QM region of batch element 'i', as a tensor of
+    shape (1,) if a charge is given for each batch element.
+    """
+    if isinstance(qm_charge, int):
+        return qm_charge
+    elif qm_charge.ndim == 0:
+        return qm_charge
+    elif qm_charge.shape[0] != num_batches:
+        raise ValueError("'qm_charge' must have one charge per batch element")
+    else:
+        return qm_charge[i : i + 1]
+
+
 class MACEEMLE(_torch.nn.Module):
     """
     Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with
@@ -176,7 +193,7 @@ class MACEEMLE(_torch.nn.Module):
     # A flag for type inference. TorchScript doesn't support inheritance, so
     # we need to check for an object of type torch.nn.Module, and that it has
     # the required _is_emle attribute.
-    _is_emle = True
+    _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
     __jit_unused_properties__ = ["cutoff", "switch_width"]
@@ -571,7 +588,7 @@ class MACEEMLE(_torch.nn.Module):
         xyz_qm: Tensor,
         xyz_mm: Tensor,
         cell: Optional[Tensor] = None,
-        qm_charge: int = 0,
+        qm_charge: Union[int, Tensor] = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
         mm_groups: Optional[Tensor] = None,
@@ -597,7 +614,7 @@ class MACEEMLE(_torch.nn.Module):
         cell: torch.Tensor (3, 3) or (BATCH, 3, 3), optional
             The simulation cell vectors in Angstrom.
 
-        qm_charge: int
+        qm_charge: int or torch.Tensor (BATCH,)
             The charge on the QM region.
 
         preprocess: bool
@@ -807,7 +824,7 @@ class MACEEMLE(_torch.nn.Module):
                     xyz_qm[i : i + 1],
                     xyz_mm[i : i + 1],
                     cell_i,
-                    qm_charge,
+                    _batch_charge(qm_charge, i, num_batches),
                 )
                 results_E_emle_static[i] = E_emle[0][0]
                 results_E_emle_induced[i] = E_emle[1][0]
@@ -829,7 +846,7 @@ class MACEEMLEJoint(_torch.nn.Module):
     # A flag for type inference. TorchScript doesn't support inheritance, so
     # we need to check for an object of type torch.nn.Module, and that it has
     # the required _is_emle attribute.
-    _is_emle = True
+    _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
     __jit_unused_properties__ = ["cutoff", "switch_width"]
@@ -1278,7 +1295,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         xyz_qm: Tensor,
         xyz_mm: Tensor,
         cell: Optional[Tensor] = None,
-        qm_charge: int = 0,
+        qm_charge: Union[int, Tensor] = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
         mm_groups: Optional[Tensor] = None,
@@ -1304,7 +1321,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         cell: torch.Tensor (3, 3) or (BATCH, 3, 3), optional
             The simulation cell vectors in Angstrom.
 
-        qm_charge: int
+        qm_charge: int or torch.Tensor (BATCH,)
             The charge on the QM region.
 
         preprocess: bool
@@ -1437,6 +1454,14 @@ class MACEEMLEJoint(_torch.nn.Module):
 
             positions = xyz_qm[i].to(self._dtype)
 
+            charge_i = _batch_charge(qm_charge, i, num_batches)
+            if isinstance(charge_i, int):
+                total_charge = _torch.full(
+                    (1,), charge_i, dtype=self._dtype, device=device
+                )
+            else:
+                total_charge = charge_i.reshape(1).to(dtype=self._dtype, device=device)
+
             # Create the input dictionary
             input_dict = {
                 "ptr": ptr,
@@ -1448,9 +1473,7 @@ class MACEEMLEJoint(_torch.nn.Module):
                 "edge_index": edge_index,
                 "shifts": shifts,
                 "cell": self._cell if cell_i is None else cell_i,
-                "total_charge": _torch.full(
-                    (1,), qm_charge, dtype=self._dtype, device=device
-                ),
+                "total_charge": total_charge,
             }
 
             # Run MACE once, reusing its output to feed EMLE via external_params.
@@ -1591,7 +1614,7 @@ class MACEEMLEJoint(_torch.nn.Module):
                     xyz_qm[i : i + 1],
                     xyz_mm[i : i + 1],
                     cell_i,
-                    qm_charge,
+                    charge_i,
                     external_params,
                 )
                 results_E_emle_static[i] = E_emle[0][0]
