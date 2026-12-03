@@ -1128,6 +1128,59 @@ def test_set_cutoff_values(name):
     assert values() == (None, 0.2)
 
 
+@pytest.mark.parametrize("name", ["EMLE", "ANI2xEMLE", "MACEEMLE"])
+def test_is_emle_scripted(name):
+    """
+    Check that the _is_emle flag survives scripting, saving and loading.
+    """
+    model = torch.jit.script(_create_cutoff_model(name))
+    buffer = io.BytesIO()
+    torch.jit.save(model, buffer)
+    buffer.seek(0)
+    loaded = torch.jit.load(buffer)
+
+    assert model._is_emle
+    assert loaded._is_emle
+
+
+@pytest.mark.parametrize("name", ["ANI2xEMLE", "MACEEMLE"])
+def test_batched_qm_charge(name, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that scripted composite models accept a tensor QM charge, with
+    a charge for each batch element.
+    """
+    model = torch.jit.script(
+        _create_cutoff_model(name, dtype=torch.float64, device=device)
+    )
+    charges_mm = charges_mm.to(torch.float64)
+    xyz_qm = xyz_qm.detach().to(torch.float64)
+    xyz_mm = xyz_mm.detach().to(torch.float64)
+
+    def run(charge, batch_size):
+        return model(
+            atomic_numbers.unsqueeze(0).repeat(batch_size, 1),
+            charges_mm.unsqueeze(0).repeat(batch_size, 1),
+            xyz_qm.unsqueeze(0).repeat(batch_size, 1, 1),
+            xyz_mm.unsqueeze(0).repeat(batch_size, 1, 1),
+            qm_charge=charge,
+        )
+
+    energy_neutral = run(0, 1)[:, 0]
+    energy_charged = run(1, 1)[:, 0]
+    assert not torch.allclose(energy_neutral, energy_charged)
+
+    energy = run(torch.tensor([0, 1], device=device), 2)
+    assert torch.allclose(energy[:, 0], energy_neutral)
+    assert torch.allclose(energy[:, 1], energy_charged)
+
+    energy = run(torch.tensor(1, device=device), 2)
+    assert torch.allclose(energy[:, 0], energy_charged)
+    assert torch.allclose(energy[:, 1], energy_charged)
+
+    with pytest.raises(Exception, match="one charge per batch element"):
+        run(torch.tensor([0], device=device), 2)
+
+
 def test_switching_inner_region(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
     Check that the switching function doesn't change the energy when every
@@ -1983,3 +2036,58 @@ def test_emle_fused_ops_float32(alpha_mode, method):
 
     for a, b in zip(run(model), run(reference)):
         assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
+
+
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+@pytest.mark.skipif(not has_emle_mace_model, reason="Test emle-mace model not found")
+def test_emle_mace_flexible_alpha_requires_head():
+    """
+    Check that flexible alpha is rejected for a MACE model without the k_alpha
+    head, rather than silently using fixed polarizabilities.
+    """
+    try:
+        MACEEMLEJoint(mace_model=MACE_EMLE_MODEL)
+    except RuntimeError as e:
+        pytest.skip(f"MACEEMLEJoint model unavailable: {e}")
+
+    with pytest.raises(ValueError, match="k_alpha head"):
+        MACEEMLEJoint(mace_model=MACE_EMLE_MODEL, alpha_mode="flexible")
+
+
+def test_static_multipoles():
+    """
+    Check the static_multipoles option and its resolution against the model.
+    """
+    from emle.models._utils import _sanitize_static_multipoles
+
+    assert _sanitize_static_multipoles(None) is None
+    assert _sanitize_static_multipoles("charges") == 0
+    assert _sanitize_static_multipoles("Dipoles") == 1
+    assert _sanitize_static_multipoles("quadrupoles") == 2
+    for bad in (1, True, "octupoles"):
+        with pytest.raises(ValueError):
+            _sanitize_static_multipoles(bad)
+
+
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+@pytest.mark.skipif(not has_emle_mace_model, reason="Test emle-mace model not found")
+def test_emle_mace_static_multipoles_follow_model():
+    """
+    Check that MACEEMLEJoint uses the multipoles the model predicts by default
+    and rejects requests for more.
+    """
+    try:
+        model = MACEEMLEJoint(mace_model=MACE_EMLE_MODEL)
+    except RuntimeError as e:
+        pytest.skip(f"MACEEMLEJoint model unavailable: {e}")
+
+    # The test model predates max_static_L and quadrupoles, so it predicts dipoles.
+    assert model.max_static_L == 1
+    model = MACEEMLEJoint(mace_model=MACE_EMLE_MODEL, static_multipoles="charges")
+    assert model.max_static_L == 0
+    with pytest.raises(ValueError, match="only predicts dipoles"):
+        MACEEMLEJoint(mace_model=MACE_EMLE_MODEL, static_multipoles="quadrupoles")

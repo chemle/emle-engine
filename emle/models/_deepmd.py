@@ -10,7 +10,7 @@ import os as _os
 import ase as _ase
 import torch as _torch
 
-from typing import List, Optional, Tuple, Union
+from typing import Final, List, Optional, Tuple, Union
 
 from torch import Tensor
 
@@ -33,7 +33,7 @@ class DeePMDEMLE(_torch.nn.Module):
     # A flag for type inference. TorchScript doesn't support inheritance, so
     # we need to check for an object of type torch.nn.Module, and that it has
     # the required _is_emle attribute.
-    _is_emle = True
+    _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
     __jit_unused_properties__ = ["cutoff", "switch_width"]
@@ -355,6 +355,7 @@ class DeePMDEMLE(_torch.nn.Module):
         qm_charge: int = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_groups: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the DeePMD in-vacuo energy together with the static and
@@ -396,6 +397,14 @@ class DeePMDEMLE(_torch.nn.Module):
             function. Requires 'cutoff' to have been set when the model was
             created.
 
+        mm_groups: Optional[torch.Tensor] (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+            The group index of each MM atom, e.g. its residue, in the range
+            [0, N_MM_ATOMS). If given, whole groups are included or excluded
+            by the cutoff, and all of a group's charges are scaled by the
+            switching function at the distance of its centroid, so that
+            neutral groups remain neutral. Otherwise each atom uses its own
+            distance.
+
         Returns
         -------
 
@@ -414,6 +423,11 @@ class DeePMDEMLE(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
+        if mm_groups is not None:
+            if mm_groups.ndim == 1:
+                mm_groups = mm_groups.unsqueeze(0)
+            mm_groups = mm_groups.to(device=xyz_mm.device, dtype=_torch.long)
+
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
@@ -425,6 +439,7 @@ class DeePMDEMLE(_torch.nn.Module):
             self._emle._switch_width,
             preprocess,
             use_switching_function,
+            mm_groups,
         )
         if preprocess:
             self._emle._check_box(atomic_numbers, xyz_qm, cell)

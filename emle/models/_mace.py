@@ -12,10 +12,12 @@ import io as _io
 import os as _os
 import torch as _torch
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Final, List, Optional, Tuple, Union
 
 from ._emle import EMLE as _EMLE
 from ._utils import _apply_cutoff, _check_elements, _get_neighbor_pairs
+from ._utils import _STATIC_MULTIPOLES
+from ._utils import _sanitize_alpha_mode, _sanitize_static_multipoles
 
 from torch import Tensor
 
@@ -163,6 +165,23 @@ def _get_node_attrs(
     return (index.unsqueeze(-1) == elements).to(dtype)
 
 
+def _batch_charge(
+    qm_charge: Union[int, Tensor], i: int, num_batches: int
+) -> Union[int, Tensor]:
+    """
+    Get the charge on the QM region of batch element 'i', as a tensor of
+    shape (1,) if a charge is given for each batch element.
+    """
+    if isinstance(qm_charge, int):
+        return qm_charge
+    elif qm_charge.ndim == 0:
+        return qm_charge
+    elif qm_charge.shape[0] != num_batches:
+        raise ValueError("'qm_charge' must have one charge per batch element")
+    else:
+        return qm_charge[i : i + 1]
+
+
 class MACEEMLE(_torch.nn.Module):
     """
     Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with
@@ -174,7 +193,7 @@ class MACEEMLE(_torch.nn.Module):
     # A flag for type inference. TorchScript doesn't support inheritance, so
     # we need to check for an object of type torch.nn.Module, and that it has
     # the required _is_emle attribute.
-    _is_emle = True
+    _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
     __jit_unused_properties__ = ["cutoff", "switch_width"]
@@ -569,9 +588,10 @@ class MACEEMLE(_torch.nn.Module):
         xyz_qm: Tensor,
         xyz_mm: Tensor,
         cell: Optional[Tensor] = None,
-        qm_charge: int = 0,
+        qm_charge: Union[int, Tensor] = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_groups: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the the MACE and static and induced EMLE energy components.
@@ -594,7 +614,7 @@ class MACEEMLE(_torch.nn.Module):
         cell: torch.Tensor (3, 3) or (BATCH, 3, 3), optional
             The simulation cell vectors in Angstrom.
 
-        qm_charge: int
+        qm_charge: int or torch.Tensor (BATCH,)
             The charge on the QM region.
 
         preprocess: bool
@@ -611,6 +631,14 @@ class MACEEMLE(_torch.nn.Module):
             Whether to scale the MM charges using a smooth switching
             function. Requires 'cutoff' to have been set when the model was
             created.
+
+        mm_groups: Optional[torch.Tensor] (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+            The group index of each MM atom, e.g. its residue, in the range
+            [0, N_MM_ATOMS). If given, whole groups are included or excluded
+            by the cutoff, and all of a group's charges are scaled by the
+            switching function at the distance of its centroid, so that
+            neutral groups remain neutral. Otherwise each atom uses its own
+            distance.
 
         Returns
         -------
@@ -633,6 +661,11 @@ class MACEEMLE(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
+        if mm_groups is not None:
+            if mm_groups.ndim == 1:
+                mm_groups = mm_groups.unsqueeze(0)
+            mm_groups = mm_groups.to(device=xyz_mm.device, dtype=_torch.long)
+
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
@@ -644,6 +677,7 @@ class MACEEMLE(_torch.nn.Module):
             self._emle._switch_width,
             preprocess,
             use_switching_function,
+            mm_groups,
         )
         if preprocess:
             self._emle._check_box(atomic_numbers, xyz_qm, cell)
@@ -790,7 +824,7 @@ class MACEEMLE(_torch.nn.Module):
                     xyz_qm[i : i + 1],
                     xyz_mm[i : i + 1],
                     cell_i,
-                    qm_charge,
+                    _batch_charge(qm_charge, i, num_batches),
                 )
                 results_E_emle_static[i] = E_emle[0][0]
                 results_E_emle_induced[i] = E_emle[1][0]
@@ -812,7 +846,7 @@ class MACEEMLEJoint(_torch.nn.Module):
     # A flag for type inference. TorchScript doesn't support inheritance, so
     # we need to check for an object of type torch.nn.Module, and that it has
     # the required _is_emle attribute.
-    _is_emle = True
+    _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
     __jit_unused_properties__ = ["cutoff", "switch_width"]
@@ -824,13 +858,14 @@ class MACEEMLEJoint(_torch.nn.Module):
         mm_charges=None,
         qm_charge=0,
         mace_model=None,
-        use_dipoles=False,
+        static_multipoles=None,
         cutoff=None,
         switch_width=0.2,
         dense_graph=False,
         use_fused_ops=False,
         device=None,
         dtype=None,
+        alpha_mode="fixed",
     ):
         """
         Constructor.
@@ -871,11 +906,22 @@ class MACEEMLEJoint(_torch.nn.Module):
             If more than one model is provided, only the energy from the first model will be returned
             in the forward pass, but the energy and forces from all models will be stored.
 
-        use_dipoles: bool
-            Whether to include the MACE-predicted atomic dipoles 'mu' in the
-            static electrostatic energy. When True, 'mu' is passed to EMLE as
-            part of the external parameters. The calculator only permits this
-            flag with the 'emle-mace' backend.
+        static_multipoles: str
+            The MACE-predicted static atomic multipoles in the electrostatic
+            embedding: "charges", "dipoles" (charges and dipoles) or
+            "quadrupoles" (charges, dipoles and quadrupoles). None uses
+            everything the model predicts.
+
+        alpha_mode: str
+            How atomic polarizabilities are calculated.
+                "fixed":
+                    atomic polarizabilities are proportional to the MBIS
+                    volumes (per-element ratio k_Z only).
+                "flexible":
+                    the per-element ratio k_Z is additionally multiplied by
+                    the MACE-predicted per-atom correction 'k_alpha', making
+                    the atomic polarizabilities environment dependent.
+                    Requires a MACE model trained with the k_alpha head.
 
         cutoff: float
             The QM/MM cutoff distance in Angstrom. This is only used when
@@ -936,8 +982,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         self._dense_graph = dense_graph
 
         # Create an instance of the EMLE model.
-        # alpha_mode is hard-coded to "fixed" here: MACEEMLEJoint currently only
-        # supports the fixed mode.
+        # a_Thole, k_Z and k_alpha come from the MACE model, so EMLE is fixed.
         self._emle = _EMLE(
             model=emle_model,
             method=emle_method,
@@ -1031,6 +1076,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         #   'q'      - total charges (= q_core + q_val); kept for parity with
         #              the training-data extXYZ produced by tarball-to-extxyz
         #   'mu'     - static atomic dipoles (3-vectors)
+        #   'theta'  - static atomic quadrupoles (3x3 symmetric traceless)
         # Cleared by reset_emle() at the start of each forward() call, then
         # one tensor is appended per batch element inside forward().
         self.emle_values: Dict[str, List[Tensor]] = {
@@ -1039,6 +1085,8 @@ class MACEEMLEJoint(_torch.nn.Module):
             "q_val": [_torch.empty(0, dtype=self._dtype)],
             "q": [_torch.empty(0, dtype=self._dtype)],
             "mu": [_torch.empty(0, dtype=self._dtype)],
+            "theta": [_torch.empty(0, dtype=self._dtype)],
+            "k_alpha": [_torch.empty(0, dtype=self._dtype)],
         }
 
         # Create the z_table of the MACE model.
@@ -1066,7 +1114,30 @@ class MACEEMLEJoint(_torch.nn.Module):
         # Set the _get_neighbor_pairs method on the instance.
         self._get_neighbor_pairs = _get_neighbor_pairs
 
-        self.use_dipoles = use_dipoles
+        model_L = getattr(self._mace, "max_static_L", None)
+        if model_L is None:
+            # Models from before max_static_L: use_quadrupoles=True predicts
+            # dipoles and quadrupoles, older models dipoles only.
+            model_L = 2 if getattr(self._mace, "use_quadrupoles", False) else 1
+        max_static_L = _sanitize_static_multipoles(static_multipoles)
+        if max_static_L is None:
+            max_static_L = model_L
+        elif max_static_L > model_L:
+            raise ValueError(
+                f"static_multipoles='{static_multipoles}' requested, but the "
+                f"model only predicts {_STATIC_MULTIPOLES[model_L]}"
+            )
+        self.max_static_L: int = int(max_static_L)
+        self._flexible_alpha = _sanitize_alpha_mode(alpha_mode) == "flexible"
+        # Models without the k_alpha head return k_alpha = 1, which would
+        # silently give fixed polarizabilities.
+        if self._flexible_alpha and not getattr(
+            self._mace, "use_flexible_alpha", False
+        ):
+            raise ValueError(
+                "alpha_mode='flexible' requires a MACE model trained with the "
+                "k_alpha head (emle-mace-train --use_flexible_alpha)."
+            )
 
     @staticmethod
     def _load_mace_model(mace_model: str, device: _torch.device):
@@ -1224,9 +1295,10 @@ class MACEEMLEJoint(_torch.nn.Module):
         xyz_qm: Tensor,
         xyz_mm: Tensor,
         cell: Optional[Tensor] = None,
-        qm_charge: int = 0,
+        qm_charge: Union[int, Tensor] = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_groups: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the MACE and static and induced EMLE energy components.
@@ -1249,7 +1321,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         cell: torch.Tensor (3, 3) or (BATCH, 3, 3), optional
             The simulation cell vectors in Angstrom.
 
-        qm_charge: int
+        qm_charge: int or torch.Tensor (BATCH,)
             The charge on the QM region.
 
         preprocess: bool
@@ -1266,6 +1338,14 @@ class MACEEMLEJoint(_torch.nn.Module):
             Whether to scale the MM charges using a smooth switching
             function. Requires 'cutoff' to have been set when the model was
             created.
+
+        mm_groups: Optional[torch.Tensor] (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+            The group index of each MM atom, e.g. its residue, in the range
+            [0, N_MM_ATOMS). If given, whole groups are included or excluded
+            by the cutoff, and all of a group's charges are scaled by the
+            switching function at the distance of its centroid, so that
+            neutral groups remain neutral. Otherwise each atom uses its own
+            distance.
 
         Returns
         -------
@@ -1290,6 +1370,11 @@ class MACEEMLEJoint(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
+        if mm_groups is not None:
+            if mm_groups.ndim == 1:
+                mm_groups = mm_groups.unsqueeze(0)
+            mm_groups = mm_groups.to(device=xyz_mm.device, dtype=_torch.long)
+
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
@@ -1301,6 +1386,7 @@ class MACEEMLEJoint(_torch.nn.Module):
             self._emle._switch_width,
             preprocess,
             use_switching_function,
+            mm_groups,
         )
         if preprocess:
             self._emle._check_box(atomic_numbers, xyz_qm, cell)
@@ -1368,6 +1454,14 @@ class MACEEMLEJoint(_torch.nn.Module):
 
             positions = xyz_qm[i].to(self._dtype)
 
+            charge_i = _batch_charge(qm_charge, i, num_batches)
+            if isinstance(charge_i, int):
+                total_charge = _torch.full(
+                    (1,), charge_i, dtype=self._dtype, device=device
+                )
+            else:
+                total_charge = charge_i.reshape(1).to(dtype=self._dtype, device=device)
+
             # Create the input dictionary
             input_dict = {
                 "ptr": ptr,
@@ -1379,9 +1473,7 @@ class MACEEMLEJoint(_torch.nn.Module):
                 "edge_index": edge_index,
                 "shifts": shifts,
                 "cell": self._cell if cell_i is None else cell_i,
-                "total_charge": _torch.full(
-                    (1,), qm_charge, dtype=self._dtype, device=device
-                ),
+                "total_charge": total_charge,
             }
 
             # Run MACE once, reusing its output to feed EMLE via external_params.
@@ -1391,12 +1483,12 @@ class MACEEMLEJoint(_torch.nn.Module):
             s = output["valence_widths"]
             q_core = output["core_charges"]
             q = output["charges"]
-            mu = output["atomic_dipoles"]
+            mu_out = output["atomic_dipoles"]
+            theta_out = output.get("atomic_quadrupoles")
 
             assert s is not None
             assert q_core is not None
             assert q is not None
-            assert mu is not None
 
             q_val = q - q_core
 
@@ -1408,12 +1500,37 @@ class MACEEMLEJoint(_torch.nn.Module):
             self.emle_values["q_core"].append(q_core)
             self.emle_values["q_val"].append(q_val)
             self.emle_values["q"].append(q)
-            self.emle_values["mu"].append(mu)
+            if mu_out is not None:
+                self.emle_values["mu"].append(mu_out)
+            if theta_out is not None:
+                self.emle_values["theta"].append(theta_out)
 
             s = s.view(1, -1)
             q_core = q_core.view(1, -1)
             q_val = q_val.view(1, -1)
-            mu = mu.view(1, -1, 3) if self.use_dipoles else None
+            mu: Optional[Tensor] = None
+            if self.max_static_L >= 1:
+                assert mu_out is not None
+                mu = mu_out.view(1, -1, 3)
+            theta: Optional[Tensor] = None
+            if self.max_static_L >= 2:
+                assert theta_out is not None
+                theta = theta_out.view(1, -1, 3, 3)
+
+            # Per-atom flexible polarizability correction (optional).
+            k_alpha: Optional[Tensor] = None
+            if self._flexible_alpha:
+                k_alpha_out = output.get("k_alpha")
+                assert (
+                    k_alpha_out is not None
+                ), "alpha_mode='flexible' but the MACE model did not return 'k_alpha'."
+                k_alpha = k_alpha_out.view(1, -1)
+
+            # Stored for EMLEAnalyzer.
+            if k_alpha is not None:
+                self.emle_values["k_alpha"].append(k_alpha.view(-1))
+            else:
+                self.emle_values["k_alpha"].append(_torch.ones_like(s.view(-1)))
 
             assert (
                 E_vac is not None
@@ -1484,6 +1601,10 @@ class MACEEMLEJoint(_torch.nn.Module):
                 }
                 if mu is not None:
                     external_params["mu"] = mu
+                if theta is not None:
+                    external_params["theta"] = theta
+                if k_alpha is not None:
+                    external_params["k_alpha"] = k_alpha
                 # Get the EMLE energy components. Pass only batch element i so
                 # that external_params (batch=1) and the coordinate tensors are
                 # consistent inside EMLE's forward.
@@ -1493,7 +1614,7 @@ class MACEEMLEJoint(_torch.nn.Module):
                     xyz_qm[i : i + 1],
                     xyz_mm[i : i + 1],
                     cell_i,
-                    qm_charge,
+                    charge_i,
                     external_params,
                 )
                 results_E_emle_static[i] = E_emle[0][0]
@@ -1518,3 +1639,5 @@ class MACEEMLEJoint(_torch.nn.Module):
         self.emle_values["q_val"] = []
         self.emle_values["q"] = []
         self.emle_values["mu"] = []
+        self.emle_values["theta"] = []
+        self.emle_values["k_alpha"] = []

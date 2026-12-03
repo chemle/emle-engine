@@ -776,6 +776,7 @@ class EMLEBase(_torch.nn.Module):
         charges_mm: Tensor,
         mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         mu: Optional[Tensor] = None,
+        theta: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Calculate the static electrostatic energy.
@@ -798,6 +799,9 @@ class EMLEBase(_torch.nn.Module):
         mu: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS, 3)
             QM static atomic dipoles.
 
+        theta: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS, 3, 3)
+            QM static atomic quadrupoles (symmetric traceless Cartesian).
+
         Returns
         -------
 
@@ -810,7 +814,12 @@ class EMLEBase(_torch.nn.Module):
         vpot_static = vpot_q_core + vpot_q_val
         if mu is not None:
             vpot_mu = EMLEBase._get_vpot_mu(mu, mesh_data[2])
-            vpot_static += vpot_mu
+            vpot_static = vpot_static + vpot_mu
+        if theta is not None:
+            vpot_theta = EMLEBase._get_vpot_theta(
+                theta, mesh_data[0], mesh_data[2], mesh_data[3]
+            )
+            vpot_static = vpot_static + vpot_theta
         return _torch.sum(vpot_static * charges_mm, dim=1)
 
     @staticmethod
@@ -976,6 +985,41 @@ class EMLEBase(_torch.nn.Module):
             Electrostatic potential over MM atoms.
         """
         return -_torch.sum(T1 * mu.unsqueeze(2), dim=(1, 3))
+
+    @staticmethod
+    def _get_vpot_theta(theta: Tensor, r_inv: Tensor, T1: Tensor, r: Tensor) -> Tensor:
+        """
+        Internal method to calculate the electrostatic potential generated
+        by atomic quadrupoles.
+
+        The potential at an MM site from a Cartesian quadrupole theta at
+        displacement rr is theta_ab (3 rr_a rr_b - r^2 delta_ab) / (2 r^5).
+        Since T1 = -rr / r^3, rr_a rr_b / r^5 = r T1_a T1_b.
+
+        Parameters
+        ----------
+
+        theta: torch.Tensor (N_BATCH, MAX_QM_ATOMS, 3, 3)
+            Atomic quadrupoles (symmetric, traceless).
+
+        r_inv: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS)
+            Inverse distances, zero for excluded pairs.
+
+        T1: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS, 3)
+            T1 tensor, zero for excluded pairs.
+
+        r: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS)
+            Distances.
+
+        Returns
+        -------
+
+        result: torch.Tensor (N_BATCH, MAX_MM_ATOMS)
+            Electrostatic potential over MM atoms.
+        """
+        return 1.5 * _torch.einsum(
+            "ijab,ijka,ijkb,ijk->ik", theta, T1, T1, r
+        ) - 0.5 * _torch.einsum("ijaa,ijk->ik", theta, r_inv**3)
 
     @staticmethod
     def _get_mesh_data(

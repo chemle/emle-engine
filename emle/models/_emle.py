@@ -9,7 +9,7 @@ __email__ = "lester.hedges@gmail.com"
 __all__ = ["EMLE"]
 
 import os as _os
-from typing import Dict, Optional, Union
+from typing import Dict, Final, Optional, Union
 
 import numpy as _np
 import scipy.io as _scipy_io
@@ -36,7 +36,7 @@ class EMLE(_torch.nn.Module):
     # A flag for type inference. TorchScript doesn't support inheritance, so
     # we need to check for an object of type torch.nn.Module, and that it has
     # the required _is_emle attribute.
-    _is_emle = True
+    _is_emle: Final[bool] = True
 
     # Store the list of supported species.
     _species = [1, 6, 7, 8, 16]
@@ -449,6 +449,7 @@ class EMLE(_torch.nn.Module):
         external_params: Optional[Dict[str, Tensor]] = None,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_groups: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Computes the static and induced EMLE energy components.
@@ -493,6 +494,13 @@ class EMLE(_torch.nn.Module):
                 'mu': Optional[torch.Tensor] (1, N_QM_ATOMS, 3)
                     Static atomic dipoles (optional; included in the static
                     energy when present).
+                'theta': Optional[torch.Tensor] (1, N_QM_ATOMS, 3, 3)
+                    Static atomic quadrupoles (optional; symmetric traceless
+                    Cartesian, included in the static energy when present).
+                'k_alpha': Optional[torch.Tensor] (1, N_QM_ATOMS)
+                    Per-atom polarizability correction (optional; multiplies the
+                    per-species 'k_Z' ratio in the induced/Thole energy when
+                    present, enabling environment-dependent polarizability).
 
             When None, 's', 'q_core', 'q_val', and the Thole tensor are
             predicted by EMLEBase (original behaviour).
@@ -512,6 +520,14 @@ class EMLE(_torch.nn.Module):
             Whether to scale the MM charges using a smooth switching
             function.
             Requires 'cutoff' to have been set when the model was created.
+
+        mm_groups: Optional[torch.Tensor] (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+            The group index of each MM atom, e.g. its residue, in the range
+            [0, N_MM_ATOMS). If given, whole groups are included or excluded
+            by the cutoff, and all of a group's charges are scaled by the
+            switching function at the distance of its centroid, so that
+            neutral groups remain neutral. Otherwise each atom uses its own
+            distance.
 
         Returns
         -------
@@ -544,6 +560,11 @@ class EMLE(_torch.nn.Module):
             else:
                 raise TypeError("'cell' must be of type 'torch.Tensor'")
 
+        if mm_groups is not None:
+            if mm_groups.ndim == 1:
+                mm_groups = mm_groups.unsqueeze(0)
+            mm_groups = mm_groups.to(device=self._xyz_mm.device, dtype=_torch.long)
+
         # Pre-process the coordinates and apply the switching function.
         self._xyz_qm, self._xyz_mm, self._charges_mm = _apply_cutoff(
             self._atomic_numbers,
@@ -555,6 +576,7 @@ class EMLE(_torch.nn.Module):
             self._switch_width,
             preprocess,
             use_switching_function,
+            mm_groups,
         )
         if preprocess:
             self._check_box(self._atomic_numbers, self._xyz_qm, cell)
@@ -570,6 +592,8 @@ class EMLE(_torch.nn.Module):
         elif isinstance(qm_charge, _torch.Tensor):
             if qm_charge.ndim == 0:
                 qm_charge = qm_charge.repeat(batch_size).to(self._device)
+            elif qm_charge.shape[0] != batch_size:
+                raise ValueError("'qm_charge' must have one charge per batch element")
 
         # If there are no point charges, return zeros.
         if xyz_mm.shape[1] == 0:
@@ -587,12 +611,18 @@ class EMLE(_torch.nn.Module):
             q_core = external_params["q_core"]
             q_val = external_params["q_val"]
             mu = external_params.get("mu")
+            theta = external_params.get("theta")
 
             xyz_qm_bohr = self._xyz_qm * ANGSTROM_TO_BOHR
             mask = atomic_numbers > 0
 
             species_id = self._emle_base._species_map[atomic_numbers]
             k = external_params["k_Z"][species_id]
+
+            # Flexible alpha: per-atom correction to the per-species ratio.
+            k_alpha = external_params.get("k_alpha")
+            if k_alpha is not None:
+                k = k * k_alpha
 
             r_data = self._emle_base._get_r_data(xyz_qm_bohr, mask)
             A_thole = self._emle_base._get_A_thole(
@@ -605,6 +635,7 @@ class EMLE(_torch.nn.Module):
                 qm_charge,
             )
             mu = None
+            theta = None
 
         # Convert coordinates to Bohr.
         xyz_qm_bohr = self._xyz_qm * ANGSTROM_TO_BOHR
@@ -626,7 +657,7 @@ class EMLE(_torch.nn.Module):
             )
 
         if self._use_fused_ops:
-            if mu is None:
+            if mu is None and theta is None:
                 # Static energy, induced fields and the field of the MM charges
                 # from one fused pass over the QM/MM pairs; the induced energy
                 # is -0.5 mu . F0, with mu = A_thole^-1 fields.
@@ -652,7 +683,7 @@ class EMLE(_torch.nn.Module):
 
         mesh_data = self._emle_base._get_mesh_data(xyz_qm_bohr, xyz_mm_bohr, s, mask)
         E_static = self._emle_base.get_static_energy(
-            q_core, q_val, self._charges_mm, mesh_data, mu
+            q_core, q_val, self._charges_mm, mesh_data, mu, theta
         )
 
         # Compute the induced energy.

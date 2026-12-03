@@ -12,7 +12,7 @@ import torch as _torch
 import torchani as _torchani
 
 from torch import Tensor
-from typing import Optional, Tuple
+from typing import Final, Optional, Tuple, Union
 
 from ._emle import EMLE as _EMLE
 from ._utils import _apply_cutoff, _check_elements
@@ -77,8 +77,27 @@ class _StackedLayer(_torch.nn.Module):
                         bias[i, j, 0, : layer.out_features] = layer.bias
         self.register_buffer("weight", weight)
         self.register_buffer("bias", bias)
+        self.register_buffer("_weight", weight.new_empty(0), persistent=False)
+        self.register_buffer("_bias", bias.new_empty(0), persistent=False)
+        self._restricted = False
+
+    def restrict(self, idx: Optional[Tensor]):
+        """
+        Restrict the layer to the given species indices, or None for all.
+        """
+        if idx is None:
+            self._weight = self.weight.new_empty(0)
+            self._bias = self.bias.new_empty(0)
+            self._restricted = False
+        else:
+            idx = idx.to(self.weight.device)
+            self._weight = self.weight.index_select(1, idx).contiguous()
+            self._bias = self.bias.index_select(1, idx).contiguous()
+            self._restricted = True
 
     def forward(self, x: Tensor) -> Tensor:
+        if self._restricted:
+            return _torch.matmul(x, self._weight) + self._bias
         return _torch.matmul(x, self.weight) + self.bias
 
 
@@ -127,6 +146,32 @@ class _StackedANINetworks(_torch.nn.Module):
             + [_StackedLayer([[net.final_layer for net in member] for member in nets])]
         )
 
+        # Maps species indices to the stacked species, with -1 (padding) last.
+        self.register_buffer(
+            "_species_map",
+            self._create_species_map(None),
+            persistent=False,
+        )
+
+    def _create_species_map(self, idx: Optional[Tensor]) -> Tensor:
+        device = self._layers[0].weight.device
+        n = self._num_species
+        if idx is None:
+            return _torch.cat(
+                (_torch.arange(n, device=device), _torch.tensor([-1], device=device))
+            )
+        species_map = _torch.full((n + 1,), -1, dtype=_torch.long, device=device)
+        species_map[idx.to(device)] = _torch.arange(len(idx), device=device)
+        return species_map
+
+    def set_species(self, idx: Optional[Tensor]):
+        """
+        Only evaluate the networks of the given species indices, or all if None.
+        """
+        for layer in self._layers:
+            layer.restrict(idx)
+        self._species_map = self._create_species_map(idx)
+
     def forward(self, elem_idxs: Tensor, aev: Tensor) -> Tensor:
         """
         Compute the ensemble averaged energy.
@@ -154,11 +199,15 @@ class _StackedANINetworks(_torch.nn.Module):
             if i < n_layers - 1:
                 x = _torch.nn.functional.celu(x, alpha=0.1)
 
+        species = self._species_map[elem_idxs.reshape(-1)]
         onehot = (
-            elem_idxs.reshape(-1, 1)
-            == _torch.arange(self._num_species, device=elem_idxs.device)
+            species.reshape(-1, 1) == _torch.arange(x.shape[1], device=elem_idxs.device)
         ).to(x.dtype)
         atomic = _torch.einsum("msn,ns->mn", x.squeeze(-1), onehot)
+
+        # Atoms of species that aren't evaluated give NaN, rather than no energy.
+        missing = (species < 0) & (elem_idxs.reshape(-1) >= 0)
+        atomic = atomic.masked_fill(missing.unsqueeze(0), float("nan"))
 
         return atomic.reshape(-1, n_batch, n_atoms).sum(dim=2).mean(dim=0)
 
@@ -178,7 +227,7 @@ class ANI2xEMLE(_torch.nn.Module):
     # A flag for type inference. TorchScript doesn't support inheritance, so
     # we need to check for an object of type torch.nn.Module, and that it has
     # the required _is_emle attribute.
-    _is_emle = True
+    _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
     __jit_unused_properties__ = ["cutoff", "switch_width"]
@@ -292,6 +341,7 @@ class ANI2xEMLE(_torch.nn.Module):
         self._use_fused_ops = use_fused_ops
 
         self._capturable = dense_aev or use_fused_ops
+        self._species = None
 
         if model_index is not None:
             if not isinstance(model_index, int):
@@ -405,6 +455,47 @@ class ANI2xEMLE(_torch.nn.Module):
             ),
             persistent=False,
         )
+        self.set_species(self._species)
+
+    @property
+    def species(self):
+        """
+        The atomic numbers of the elements that the in vacuo networks are
+        restricted to, or None if all elements are evaluated.
+        """
+        return None if self._species is None else list(self._species)
+
+    def set_species(self, atomic_numbers=None):
+        """
+        Restrict the in vacuo networks to the given elements, which speeds up
+        the capturable path (dense_aev or use_fused_ops) by only evaluating the
+        networks of elements that are present. Atoms of other elements then
+        give a NaN energy. Call this before capturing the model in a CUDA graph,
+        since it replaces the network weights.
+
+        Parameters
+        ----------
+
+        atomic_numbers: List[int], torch.Tensor, or None
+            The atomic numbers of the elements to evaluate, or None for all.
+        """
+        if atomic_numbers is None:
+            self._species = None
+        else:
+            numbers = sorted(
+                set(int(z) for z in _torch.as_tensor(atomic_numbers).flatten().tolist())
+            )
+            conv = self._ani2x._species_converter.conv_tensor.cpu()
+            if any(z < 0 or z >= len(conv) or conv[z] < 0 for z in numbers):
+                raise ValueError(f"Unsupported element in {numbers}")
+            self._species = numbers
+
+        if self._capturable and hasattr(self, "_networks"):
+            idx = None
+            if self._species is not None:
+                conv = self._ani2x._species_converter.conv_tensor.cpu()
+                idx = conv[self._species].to(_torch.long)
+            self._networks.set_species(idx)
 
     @property
     def cutoff(self):
@@ -525,9 +616,10 @@ class ANI2xEMLE(_torch.nn.Module):
         xyz_qm: Tensor,
         xyz_mm: Tensor,
         cell: Optional[Tensor] = None,
-        qm_charge: int = 0,
+        qm_charge: Union[int, Tensor] = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_groups: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the the ANI2x and static and induced EMLE energy components.
@@ -568,6 +660,14 @@ class ANI2xEMLE(_torch.nn.Module):
             function. Requires 'cutoff' to have been set when the model was
             created.
 
+        mm_groups: Optional[torch.Tensor] (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+            The group index of each MM atom, e.g. its residue, in the range
+            [0, N_MM_ATOMS). If given, whole groups are included or excluded
+            by the cutoff, and all of a group's charges are scaled by the
+            switching function at the distance of its centroid, so that
+            neutral groups remain neutral. Otherwise each atom uses its own
+            distance.
+
         Returns
         -------
 
@@ -581,6 +681,11 @@ class ANI2xEMLE(_torch.nn.Module):
             xyz_mm = xyz_mm.unsqueeze(0)
             charges_mm = charges_mm.unsqueeze(0)
 
+        if mm_groups is not None:
+            if mm_groups.ndim == 1:
+                mm_groups = mm_groups.unsqueeze(0)
+            mm_groups = mm_groups.to(device=xyz_mm.device, dtype=_torch.long)
+
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
@@ -592,6 +697,7 @@ class ANI2xEMLE(_torch.nn.Module):
             self._emle._switch_width,
             preprocess,
             use_switching_function,
+            mm_groups,
         )
         if preprocess:
             self._emle._check_box(atomic_numbers, xyz_qm, cell)

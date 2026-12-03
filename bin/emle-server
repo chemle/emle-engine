@@ -19,6 +19,7 @@ from emle._socket import Socket
 DEPRECATED_OPTIONS = {
     "rascal_model": "the Rascal backend has been removed",
     "atomic_numbers": "it is no longer used",
+    "use_dipoles": "it has been replaced by static_multipoles",
 }
 
 
@@ -49,10 +50,7 @@ except:
 model = os.getenv("EMLE_MODEL")
 method = os.getenv("EMLE_METHOD")
 alpha_mode = os.getenv("EMLE_ALPHA_MODE")
-try:
-    use_dipoles = strtobool(os.getenv("EMLE_USE_DIPOLES"))
-except:
-    use_dipoles = False
+static_multipoles = os.getenv("EMLE_STATIC_MULTIPOLES")
 mm_charges = os.getenv("EMLE_MM_CHARGES")
 try:
     num_clients = int(os.getenv("EMLE_NUM_CLIENTS"))
@@ -152,7 +150,7 @@ env = {
     "model": model,
     "method": method,
     "alpha_mode": alpha_mode,
-    "use_dipoles": use_dipoles,
+    "static_multipoles": static_multipoles,
     "mm_charges": mm_charges,
     "num_clients": num_clients,
     "backend": backend,
@@ -231,6 +229,18 @@ parser.add_argument(
         "('species'/'reference' are deprecated aliases for 'fixed'/'flexible')"
     ),
     choices=["fixed", "flexible", "species", "reference"],
+    required=False,
+)
+parser.add_argument(
+    "--static-multipoles",
+    type=str,
+    help=(
+        "the static atomic multipoles in the embedding: charges, dipoles "
+        "(charges and dipoles) or quadrupoles (charges, dipoles and "
+        "quadrupoles); defaults to everything the model predicts "
+        "(emle-mace backend only)"
+    ),
+    choices=["charges", "dipoles", "quadrupoles"],
     required=False,
 )
 parser.add_argument(

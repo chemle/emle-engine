@@ -30,7 +30,6 @@ class EMLEAnalyzer:
         backend=None,
         parser=None,
         q_total=None,
-        use_dipoles=False,
         start=None,
         end=None,
     ):
@@ -160,15 +159,28 @@ class EMLEAnalyzer:
         qm_xyz_bohr = self.qm_xyz * _ANGSTROM_TO_BOHR
         pc_xyz_bohr = self.pc_xyz * _ANGSTROM_TO_BOHR
 
+        # Static dipoles and quadrupoles are those used by a MACEEMLEJoint backend.
+        max_static_L = (
+            backend.max_static_L if isinstance(backend, _MACEEMLEJoint) else 0
+        )
+        self.max_static_L = max_static_L
+
         if isinstance(backend, _MACEEMLEJoint):
             self.s = _torch.stack(backend.emle_values["s"])
             self.q_core = _torch.stack(backend.emle_values["q_core"])
             self.q_val = _torch.stack(backend.emle_values["q_val"])
-            self.mu = _torch.stack(backend.emle_values["mu"])
+            if max_static_L >= 1:
+                self.mu = _torch.stack(backend.emle_values["mu"])
+            if max_static_L >= 2:
+                self.theta = _torch.stack(backend.emle_values["theta"])
 
             a_Thole = backend._mace.a_Thole
             species_id = emle_base._species_map[self.atomic_numbers]
             k = backend._mace.elements_alpha_v_ratios[species_id]
+            # k_alpha is 1 unless the backend uses flexible alpha.
+            _ka_list = backend.emle_values.get("k_alpha", [])
+            if len(_ka_list) > 0 and _ka_list[0].numel() > 0:
+                k = k * _torch.stack(_ka_list)
             r_data = emle_base._get_r_data(qm_xyz_bohr, atomic_numbers > 0)
             self.A_thole = emle_base._get_A_thole(
                 r_data, self.s, self.q_val, k, a_Thole
@@ -185,7 +197,7 @@ class EMLEAnalyzer:
         self.mu_vac = _torch.sum(
             (self.q_core + self.q_val)[:, :, None] * qm_xyz_bohr, dim=1
         )
-        if use_dipoles:
+        if max_static_L >= 1:
             self.mu_vac = self.mu_vac + _torch.sum(self.mu, dim=1)
 
         mask = (self.atomic_numbers > 0).unsqueeze(-1)
@@ -196,10 +208,22 @@ class EMLEAnalyzer:
             )
             * _HARTREE_TO_KCAL_MOL
         )
-        if use_dipoles:
+        if max_static_L >= 1:
             self.e_static_mu = (
                 emle_base.get_static_energy(
                     self.q_core, self.q_val, self.pc_charges, mesh_data, self.mu
+                )
+                * _HARTREE_TO_KCAL_MOL
+            )
+        if max_static_L >= 2:
+            self.e_static_theta = (
+                emle_base.get_static_energy(
+                    self.q_core,
+                    self.q_val,
+                    self.pc_charges,
+                    mesh_data,
+                    self.mu,
+                    self.theta,
                 )
                 * _HARTREE_TO_KCAL_MOL
             )
@@ -215,15 +239,45 @@ class EMLEAnalyzer:
         self.mu_induced = _torch.sum(mu_ind, dim=1)
 
         if parser:
+            mbis_q_core = _torch.tensor(
+                parser.mbis["q_core"], dtype=dtype, device=device
+            )
+            mbis_q_val = _torch.tensor(
+                parser.mbis["q_val"], dtype=dtype, device=device
+            )
             self.e_static_mbis = (
                 emle_base.get_static_energy(
-                    _torch.tensor(parser.mbis["q_core"], dtype=dtype, device=device),
-                    _torch.tensor(parser.mbis["q_val"], dtype=dtype, device=device),
-                    self.pc_charges,
-                    mesh_data,
+                    mbis_q_core, mbis_q_val, self.pc_charges, mesh_data
                 )
                 * _HARTREE_TO_KCAL_MOL
             )
+            # Reference (MBIS) static energy with dipoles/quadrupoles, mirroring
+            # the predicted e_static_mu / e_static_theta.
+            if max_static_L >= 1 and "mu" in parser.mbis:
+                mbis_mu = _torch.tensor(
+                    parser.mbis["mu"], dtype=dtype, device=device
+                )
+                self.e_static_mbis_mu = (
+                    emle_base.get_static_energy(
+                        mbis_q_core, mbis_q_val, self.pc_charges, mesh_data, mbis_mu
+                    )
+                    * _HARTREE_TO_KCAL_MOL
+                )
+                if max_static_L >= 2 and parser.mbis["theta"].shape[-1] == 6:
+                    mbis_theta = self._theta6_to_3x3(
+                        _torch.tensor(parser.mbis["theta"], dtype=dtype, device=device)
+                    )
+                    self.e_static_mbis_theta = (
+                        emle_base.get_static_energy(
+                            mbis_q_core,
+                            mbis_q_val,
+                            self.pc_charges,
+                            mesh_data,
+                            mbis_mu,
+                            mbis_theta,
+                        )
+                        * _HARTREE_TO_KCAL_MOL
+                    )
 
         for attr in (
             "atomic_numbers",
@@ -233,6 +287,7 @@ class EMLEAnalyzer:
             "q_val",
             "q",
             "mu",
+            "theta",
             "q_total",
             "atomic_alpha",
             "alpha",
@@ -241,12 +296,41 @@ class EMLEAnalyzer:
             "e_backend",
             "e_static",
             "e_static_mu",
+            "e_static_theta",
             "e_induced",
             "e_static_mbis",
+            "e_static_mbis_mu",
+            "e_static_mbis_theta",
             "grad_backend",
         ):
             if attr in self.__dict__:
                 setattr(self, attr, getattr(self, attr).detach().cpu().numpy())
+
+    @staticmethod
+    def _theta6_to_3x3(theta6):
+        """
+        Expand the 6 upper-triangle quadrupole components [xx, xy, xz, yy, yz, zz]
+        (HORTON/MBIS Cartesian order) into a symmetric (..., 3, 3) tensor.
+
+        Parameters
+        ----------
+
+        theta6: torch.Tensor (..., 6)
+            Quadrupole components in [xx, xy, xz, yy, yz, zz] order.
+
+        Returns
+        -------
+
+        result: torch.Tensor (..., 3, 3)
+            Symmetric quadrupole tensors.
+        """
+        tri = _torch.triu_indices(3, 3, offset=0)
+        out = _torch.zeros(
+            theta6.shape[:-1] + (3, 3), dtype=theta6.dtype, device=theta6.device
+        )
+        out[..., tri[0], tri[1]] = theta6
+        out[..., tri[1], tri[0]] = theta6
+        return out
 
     @staticmethod
     def _parse_qm_xyz(filename):
@@ -296,13 +380,10 @@ class EMLEAnalyzer:
         """
         frames = []
         with open(filename, "r") as file:
-            while True:
-                try:
-                    n = int(file.readline().strip())
-                    frames.append(_np.loadtxt(file, max_rows=n))
-                    file.readline()
-                except ValueError:
-                    break
+            # Frames written by EMLECalculator end with a blank line.
+            for line in iter(file.readline, ""):
+                if line.strip():
+                    frames.append(_np.loadtxt(file, max_rows=int(line), ndmin=2))
         padded_frames = _pad_to_max(frames)
         return padded_frames[:, :, 0], padded_frames[:, :, 1:]
 

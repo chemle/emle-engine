@@ -32,6 +32,23 @@ def _sanitize_alpha_mode(alpha_mode, default="fixed"):
     return alpha_mode
 
 
+_STATIC_MULTIPOLES = ("charges", "dipoles", "quadrupoles")
+
+
+def _sanitize_static_multipoles(static_multipoles):
+    # Returns the multipole order (0, 1 or 2), or None for "whatever the model predicts".
+    if static_multipoles is None:
+        return None
+    if (
+        not isinstance(static_multipoles, str)
+        or static_multipoles.lower() not in _STATIC_MULTIPOLES
+    ):
+        raise ValueError(
+            f"'static_multipoles' must be None or one of {_STATIC_MULTIPOLES}"
+        )
+    return _STATIC_MULTIPOLES.index(static_multipoles.lower())
+
+
 def _get_neighbor_pairs(
     positions: _torch.Tensor,
     cell: Optional[_torch.Tensor],
@@ -86,8 +103,16 @@ def _cell_and_inverse(cell: _torch.Tensor) -> Tuple[_torch.Tensor, _torch.Tensor
     """
     # Released versions of Sire pass a near-zero cell of subnormal values, so
     # a singular cell is treated as non-periodic.
-    periodic = _is_periodic(cell).unsqueeze(-1).unsqueeze(-1)
-    inv_cell = _torch.linalg.inv_ex(cell)[0]
+    a, b, c = cell[..., 0, :], cell[..., 1, :], cell[..., 2, :]
+    bc = _torch.linalg.cross(b, c, dim=-1)
+    det = (a * bc).sum(dim=-1)
+    periodic = (_torch.isfinite(det) & (det.abs() > 1e-6)).unsqueeze(-1).unsqueeze(-1)
+    # Closed-form inverse: LU routines are slow for 3x3 matrices.
+    adj = _torch.stack(
+        (bc, _torch.linalg.cross(c, a, dim=-1), _torch.linalg.cross(a, b, dim=-1)),
+        dim=-1,
+    )
+    inv_cell = adj / _torch.where(periodic, det.unsqueeze(-1).unsqueeze(-1), 1.0)
     zero = _torch.zeros_like(cell)
     return _torch.where(periodic, cell, zero), _torch.where(periodic, inv_cell, zero)
 
@@ -108,8 +133,16 @@ def _is_periodic(cell: _torch.Tensor) -> _torch.Tensor:
     torch.Tensor (...)
         Whether each cell is periodic.
     """
-    volume = _torch.linalg.det(cell).abs()
+    volume = _det(cell).abs()
     return _torch.isfinite(volume) & (volume > 1e-6)
+
+
+def _det(cell: _torch.Tensor) -> _torch.Tensor:
+    """
+    The determinant of each 3x3 cell, in closed form.
+    """
+    a, b, c = cell[..., 0, :], cell[..., 1, :], cell[..., 2, :]
+    return (a * _torch.linalg.cross(b, c, dim=-1)).sum(dim=-1)
 
 
 def _minimum_image(
@@ -169,6 +202,67 @@ def _make_whole(xyz_qm: _torch.Tensor, cell: Optional[_torch.Tensor]) -> _torch.
     # This follows the approach used by Sire.
     reference = xyz_qm[:, :1, :]
     return reference + _minimum_image(xyz_qm - reference, cell)
+
+
+def _nearest_qm_distance(
+    atomic_numbers: _torch.Tensor,
+    xyz_qm: _torch.Tensor,
+    xyz_mm: _torch.Tensor,
+    mm_groups: Optional[_torch.Tensor] = None,
+    cell: Optional[_torch.Tensor] = None,
+) -> _torch.Tensor:
+    """
+    The distance from each MM atom, or the centroid of its group if
+    'mm_groups' is given, to the nearest QM atom. Each group is made whole
+    about its first atom before taking its centroid.
+
+    Parameters
+    ----------
+
+    atomic_numbers: torch.Tensor (BATCH, N_QM_ATOMS)
+        Atomic numbers of the QM atoms. Padding atoms are indicated using
+        a value of zero or less.
+
+    xyz_qm: torch.Tensor (BATCH, N_QM_ATOMS, 3)
+        Positions of the QM atoms in Angstrom.
+
+    xyz_mm: torch.Tensor (BATCH, N_MM_ATOMS, 3)
+        Positions of the MM atoms in Angstrom.
+
+    mm_groups: Optional[torch.Tensor] (BATCH, N_MM_ATOMS)
+        The group index of each MM atom, in the range [0, N_MM_ATOMS).
+
+    cell: Optional[torch.Tensor] (BATCH, 3, 3)
+        The simulation cell vectors in Angstrom, or None for non-periodic
+        systems.
+
+    Returns
+    -------
+
+    torch.Tensor (BATCH, N_MM_ATOMS)
+        The distances in Angstrom.
+    """
+    points = xyz_mm
+    if mm_groups is not None:
+        num_mm = xyz_mm.shape[1]
+        atoms = _torch.arange(num_mm, device=mm_groups.device).expand_as(mm_groups)
+        first = _torch.full_like(mm_groups, num_mm).scatter_reduce(
+            1, mm_groups, atoms, "amin", include_self=True
+        )
+        index = mm_groups.unsqueeze(-1).expand_as(xyz_mm)
+        reference = xyz_mm.gather(1, first.gather(1, mm_groups).unsqueeze(-1).expand_as(xyz_mm))
+        whole = reference + _minimum_image(xyz_mm - reference, cell)
+
+        sums = _torch.zeros_like(xyz_mm).scatter_add(1, index, whole)
+        counts = _torch.zeros_like(xyz_mm[..., 0]).scatter_add(
+            1, mm_groups, _torch.ones_like(xyz_mm[..., 0])
+        )
+        centroids = sums / counts.clamp(min=1.0).unsqueeze(-1)
+        points = centroids.gather(1, index)
+
+    dist = _torch.cdist(points, xyz_qm)
+    dist = dist.masked_fill(~(atomic_numbers > 0).unsqueeze(1), float("inf"))
+    return dist.min(dim=2).values
 
 
 def _switching_function(
@@ -266,7 +360,7 @@ def _box_too_small(
             _torch.linalg.norm(_torch.linalg.cross(a, b), dim=-1),
         )
     )
-    half_width = 0.5 * _torch.linalg.det(cell).abs() / areas.max(dim=0).values
+    half_width = 0.5 * _det(cell).abs() / areas.max(dim=0).values
 
     # The largest distance of a QM atom from the centre of the QM region.
     mask = atomic_numbers > 0
@@ -346,7 +440,8 @@ def _preprocess_coordinates(
     xyz_mm: _torch.Tensor,
     cell: Optional[_torch.Tensor],
     cutoff: float,
-) -> Tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor]:
+    mm_groups: Optional[_torch.Tensor] = None,
+) -> Tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor, _torch.Tensor]:
     """
     Pre-process the coordinates.
 
@@ -354,7 +449,8 @@ def _preprocess_coordinates(
     their minimum image position with respect to the QM region centre (both
     skipped if 'cell' is None, i.e. for non-periodic systems), and
     applies a hard distance cutoff, zeroing the charges of MM atoms further
-    than 'cutoff' from the nearest QM atom.
+    than 'cutoff' from the nearest QM atom, or of whole groups by their
+    centroids if 'mm_groups' is given.
 
     Parameters
     ----------
@@ -380,6 +476,11 @@ def _preprocess_coordinates(
     cutoff: float
         The QM/MM cutoff distance in Angstrom.
 
+    mm_groups: Optional[torch.Tensor] (BATCH, N_MM_ATOMS)
+        The group index of each MM atom, in the range [0, N_MM_ATOMS). If
+        given, the distance from each group's centroid is used rather than
+        from each atom.
+
     Returns
     -------
 
@@ -391,6 +492,9 @@ def _preprocess_coordinates(
 
     charges_mm: torch.Tensor (BATCH, N_MM_ATOMS)
         The MM charges, with atoms beyond the cutoff zeroed.
+
+    min_dist: torch.Tensor (BATCH, N_MM_ATOMS)
+        The distance from each MM atom, or its group, to the nearest QM atom.
     """
     # Make the QM region whole and find its centre, ignoring padding atoms.
     xyz_qm = _make_whole(xyz_qm, cell)
@@ -403,17 +507,14 @@ def _preprocess_coordinates(
     # Re-image the MM atoms with respect to the QM region centre.
     xyz_mm = center + _minimum_image(xyz_mm - center, cell)
 
-    # Find the distance from each MM atom to the nearest QM atom.
-    dist = _torch.cdist(xyz_mm, xyz_qm)
-    dist = dist.masked_fill(~(atomic_numbers > 0).unsqueeze(1), float("inf"))
-    min_dist = dist.min(dim=2).values
-
-    # Apply a hard cutoff.
+    # Apply a hard cutoff to the distance from each MM atom, or its group, to the
+    # nearest QM atom.
+    min_dist = _nearest_qm_distance(atomic_numbers, xyz_qm, xyz_mm, mm_groups, cell)
     charges_mm = _torch.where(
         min_dist <= cutoff, charges_mm, _torch.zeros_like(charges_mm)
     )
 
-    return xyz_qm, xyz_mm, charges_mm
+    return xyz_qm, xyz_mm, charges_mm, min_dist
 
 
 def _apply_switching_function(
@@ -423,10 +524,15 @@ def _apply_switching_function(
     xyz_mm: _torch.Tensor,
     cutoff: float,
     switch_width: float,
+    mm_groups: Optional[_torch.Tensor] = None,
+    cell: Optional[_torch.Tensor] = None,
+    min_dist: Optional[_torch.Tensor] = None,
 ) -> _torch.Tensor:
     """
     Scale the MM charges using a smooth switching function based on the
-    distance to the nearest QM atom.
+    distance to the nearest QM atom, from each MM atom or, if 'mm_groups' is
+    given, from the centroid of its group, so that neutral groups such as
+    water molecules remain neutral.
 
     Parameters
     ----------
@@ -451,17 +557,26 @@ def _apply_switching_function(
         The fraction of the cutoff over which the switching function is
         applied.
 
+    mm_groups: Optional[torch.Tensor] (BATCH, N_MM_ATOMS)
+        The group index of each MM atom, in the range [0, N_MM_ATOMS). If
+        given, the distance from each group's centroid is used rather than
+        from each atom.
+
+    cell: Optional[torch.Tensor] (BATCH, 3, 3)
+        The simulation cell vectors in Angstrom, used to make each group
+        whole, or None for non-periodic systems.
+
+    min_dist: Optional[torch.Tensor] (BATCH, N_MM_ATOMS)
+        The distances from _preprocess_coordinates, if already computed.
+
     Returns
     -------
 
     charges_mm: torch.Tensor (BATCH, N_MM_ATOMS)
         The MM charges, scaled by the switching function.
     """
-    # Find the distance from each MM atom to the nearest QM atom.
-    dist = _torch.cdist(xyz_mm, xyz_qm)
-    dist = dist.masked_fill(~(atomic_numbers > 0).unsqueeze(1), float("inf"))
-    min_dist = dist.min(dim=2).values
-
+    if min_dist is None:
+        min_dist = _nearest_qm_distance(atomic_numbers, xyz_qm, xyz_mm, mm_groups, cell)
     return charges_mm * _switching_function(min_dist, cutoff, switch_width)
 
 
@@ -475,6 +590,7 @@ def _apply_cutoff(
     switch_width: float,
     preprocess: bool,
     use_switching_function: bool,
+    mm_groups: Optional[_torch.Tensor] = None,
 ) -> Tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor]:
     """
     Optionally pre-process the coordinates and apply the switching function.
@@ -512,6 +628,11 @@ def _apply_cutoff(
     use_switching_function: bool
         Whether to scale the MM charges using a smooth switching function.
 
+    mm_groups: Optional[torch.Tensor] (BATCH, N_MM_ATOMS)
+        The group index of each MM atom, in the range [0, N_MM_ATOMS). If
+        given, the cutoff and switching function use the distance from each
+        group's centroid rather than from each atom.
+
     Returns
     -------
 
@@ -529,14 +650,17 @@ def _apply_cutoff(
         if cell.ndim == 2:
             cell = cell.unsqueeze(0).expand(xyz_qm.shape[0], 3, 3)
 
+    # The distances to the nearest QM atom, shared by the cutoff and switching function.
+    min_dist: Optional[_torch.Tensor] = None
+
     if preprocess:
         if cutoff is None:
             raise ValueError(
                 "'cutoff' must be specified when creating the model "
                 "in order to use 'preprocess'"
             )
-        xyz_qm, xyz_mm, charges_mm = _preprocess_coordinates(
-            atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, cutoff
+        xyz_qm, xyz_mm, charges_mm, min_dist = _preprocess_coordinates(
+            atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell, cutoff, mm_groups
         )
 
     if use_switching_function:
@@ -546,7 +670,15 @@ def _apply_cutoff(
                 "in order to use 'use_switching_function'"
             )
         charges_mm = _apply_switching_function(
-            atomic_numbers, charges_mm, xyz_qm, xyz_mm, cutoff, switch_width
+            atomic_numbers,
+            charges_mm,
+            xyz_qm,
+            xyz_mm,
+            cutoff,
+            switch_width,
+            mm_groups,
+            cell,
+            min_dist,
         )
 
     return xyz_qm, xyz_mm, charges_mm
@@ -561,6 +693,7 @@ def preprocess(
     cutoff: float,
     switch_width: float = 0.2,
     use_switching_function: bool = True,
+    mm_groups: Optional[_torch.Tensor] = None,
 ) -> Tuple[_torch.Tensor, _torch.Tensor, _torch.Tensor]:
     """
     Pre-process the coordinates and charges, as done by the EMLE models
@@ -607,6 +740,13 @@ def preprocess(
     use_switching_function: bool
         Whether to scale the MM charges using the switching function.
 
+    mm_groups: Optional[torch.Tensor] (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
+        The group index of each MM atom, e.g. its residue, in the range
+        [0, N_MM_ATOMS). If given, whole groups are included or excluded by
+        the cutoff, and all of a group's charges are scaled by the switching
+        function at the distance of its centroid, so that neutral groups
+        remain neutral. Otherwise each atom uses its own distance.
+
     Returns
     -------
 
@@ -631,6 +771,11 @@ def preprocess(
         charges_mm = charges_mm.unsqueeze(0)
         xyz_qm = xyz_qm.unsqueeze(0)
         xyz_mm = xyz_mm.unsqueeze(0)
+        if mm_groups is not None:
+            mm_groups = mm_groups.unsqueeze(0)
+
+    if mm_groups is not None:
+        mm_groups = mm_groups.to(device=xyz_mm.device, dtype=_torch.long)
 
     xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
         atomic_numbers,
@@ -642,6 +787,7 @@ def preprocess(
         switch_width,
         True,
         use_switching_function,
+        mm_groups,
     )
     if _box_too_small(atomic_numbers, xyz_qm, cell, cutoff):
         _warn_box_too_small()

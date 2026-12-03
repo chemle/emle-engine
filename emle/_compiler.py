@@ -12,7 +12,7 @@ from typing import List, Optional, Tuple, Union
 import torch as _torch
 from torch import Tensor as _Tensor
 
-from .models._utils import _sanitize_alpha_mode
+from .models._utils import _sanitize_alpha_mode, _sanitize_static_multipoles
 
 
 class _CustomMLMMWrapper(_torch.nn.Module):
@@ -114,7 +114,7 @@ class EMLECompiler:
         ani2x_model_index: Optional[int] = None,
         mace_model: Optional[str] = None,
         deepmd_model: Optional[str] = None,
-        use_dipoles: bool = False,
+        static_multipoles: Optional[str] = None,
         device: Optional[str] = None,
     ):
         """
@@ -134,8 +134,8 @@ class EMLECompiler:
 
         alpha_mode : str, optional
             Polarizability mode: ``"fixed"`` or ``"flexible"``. Defaults
-            to ``"fixed"`` when omitted. Must be ``"fixed"`` (or omitted)
-            for the ``"emle-mace"`` backend, which hard-codes that mode.
+            to ``"fixed"`` when omitted. For the ``"emle-mace"`` backend,
+            ``"flexible"`` requires a MACE model with the ``k_alpha`` head.
 
         mm_charges : list of float, optional
             Per-atom MM charges for the ML region (only used when
@@ -164,10 +164,12 @@ class EMLECompiler:
             ``.pb`` models are not scriptable and must be used through the
             runtime DeePMD backend.
 
-        use_dipoles : bool
-            Only relevant for ``backend="emle-mace"``. When ``True``, the
-            MACE-predicted atomic dipoles are included in the static
-            electrostatic energy. Must be ``False`` for any other backend.
+        static_multipoles : str, optional
+            The static atomic multipoles in the electrostatic energy:
+            ``"charges"``, ``"dipoles"`` (charges and dipoles) or
+            ``"quadrupoles"`` (charges, dipoles and quadrupoles). ``None``
+            uses everything the model predicts. Dipoles and quadrupoles are
+            only valid for ``backend="emle-mace"``.
 
         device : str, optional
             ``"cpu"`` or ``"cuda"``. Defaults to CPU.
@@ -178,20 +180,12 @@ class EMLECompiler:
                 f"Supported backends for compilation: {self._supported_backends}"
             )
 
-        if use_dipoles and backend != "emle-mace":
-            raise ValueError("'use_dipoles' is only valid for backend='emle-mace'.")
+        if _sanitize_static_multipoles(static_multipoles) and backend != "emle-mace":
+            raise ValueError(
+                "Static dipoles and quadrupoles are only valid for backend='emle-mace'."
+            )
 
-        alpha_mode = _sanitize_alpha_mode(alpha_mode, default=None)
-
-        if backend == "emle-mace":
-            if alpha_mode is not None and alpha_mode != "fixed":
-                raise ValueError(
-                    "backend='emle-mace' requires alpha_mode='fixed' "
-                    "(MACEEMLEJoint hard-codes the fixed mode)."
-                )
-        else:
-            if alpha_mode is None:
-                alpha_mode = "fixed"
+        alpha_mode = _sanitize_alpha_mode(alpha_mode)
 
         self._device = _torch.device(device) if device else _torch.device("cpu")
         self._composite = self._build_composite(
@@ -204,7 +198,7 @@ class EMLECompiler:
             ani2x_model_index=ani2x_model_index,
             mace_model=mace_model,
             deepmd_model=deepmd_model,
-            use_dipoles=use_dipoles,
+            static_multipoles=static_multipoles,
         )
 
     def _build_composite(
@@ -219,7 +213,7 @@ class EMLECompiler:
         ani2x_model_index,
         mace_model,
         deepmd_model,
-        use_dipoles,
+        static_multipoles,
     ):
         if backend == "torchani":
             from .models import ANI2xEMLE
@@ -253,10 +247,11 @@ class EMLECompiler:
             return MACEEMLEJoint(
                 emle_model=model,
                 emle_method=method,
+                alpha_mode=alpha_mode,
                 mm_charges=mm_charges,
                 qm_charge=qm_charge,
                 mace_model=mace_model,
-                use_dipoles=use_dipoles,
+                static_multipoles=static_multipoles,
                 device=self._device,
             )
 

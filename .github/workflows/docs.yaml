@@ -15,6 +15,9 @@ jobs:
   build:
     name: Build the documentation
     runs-on: ubuntu-latest
+    env:
+      # Pixi solves every environment, and the CUDA ones need a GPU otherwise.
+      CONDA_OVERRIDE_CUDA: "12"
     steps:
       # The full history is needed for setuptools-scm to determine the version.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
