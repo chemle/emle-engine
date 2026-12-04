@@ -387,6 +387,7 @@ class PMEElectrostatics(_torch.nn.Module):
         qm_charges: Optional[Tensor] = None,
         qm_dipoles: Optional[Tensor] = None,
         qm_quadrupoles: Optional[Tensor] = None,
+        smeared_multipoles: bool = False,
     ) -> Dict[str, Tensor]:
         """
         Fields at the QM atoms.
@@ -428,6 +429,10 @@ class PMEElectrostatics(_torch.nn.Module):
         qm_quadrupoles: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS, 3, 3)
             QM static traceless quadrupoles, for the QM images.
 
+        smeared_multipoles: bool
+            Whether to also compute the fields on static dipoles and
+            quadrupoles smeared over the Slater valence densities.
+
         Returns
         -------
 
@@ -438,8 +443,11 @@ class PMEElectrostatics(_torch.nn.Module):
             the field) and "field_damped" (N_BATCH, N_QM_ATOMS, 3); "hessian"
             (N_BATCH, N_QM_ATOMS, 3, 3), empty unless 'need_hessian'. With
             QM images, "phi_img", "grad_img" and "hessian_img" for them.
-            Also "background" (N_BATCH,), pi / (V beta^2), the energy of the
-            neutralising background per product of total charges.
+            With 'smeared_multipoles', "grad_smeared" and (with
+            'need_hessian') "hessian_smeared", the gradient and Hessian of
+            the potential on the smeared multipoles. Also "background"
+            (N_BATCH,), pi / (V beta^2), the energy of the neutralising
+            background per product of total charges.
         """
         if self._grid[0] == 0:
             self._set_grid(cell)
@@ -456,6 +464,7 @@ class PMEElectrostatics(_torch.nn.Module):
             cell,
             inv_cell,
             need_hessian,
+            smeared_multipoles,
         )
         far = self._far(
             xyz_qm,
@@ -481,6 +490,12 @@ class PMEElectrostatics(_torch.nn.Module):
         }
         if need_hessian:
             result["hessian"] = (near["hessian"] + far["hessian"]) * m[..., None, None]
+        if smeared_multipoles:
+            result["grad_smeared"] = grad + near["grad_smearing"] * m.unsqueeze(-1)
+            if need_hessian:
+                result["hessian_smeared"] = (
+                    result["hessian"] + near["hessian_smearing"] * m[..., None, None]
+                )
 
         if qm_charges is not None:
             central = self._central_copy(xyz_qm, qm_charges, qm_dipoles, qm_quadrupoles)
@@ -504,10 +519,22 @@ class PMEElectrostatics(_torch.nn.Module):
         cell: Tensor,
         inv_cell: Tensor,
         need_hessian: bool,
+        smeared_multipoles: bool = False,
     ) -> Dict[str, Tensor]:
         """
         Near part, over a fixed number of MM atoms: those nearest to the QM
         region, imaged next to it. Atoms beyond the cutoff get no weight.
+
+        With 'smeared_multipoles', also the short-range corrections that
+        turn the gradient and Hessian of the point-charge potential into
+        those on multipoles smeared over the Slater valence densities,
+        exp(-r/s) / (8 pi s^3): with u = r / s,
+
+            grad:       (lambda_3 - 1) r / r^3
+            Hessian:    3 (lambda_5 - 1) r r / r^5 - (lambda_3 - 1) / r^3
+
+            lambda_3 = 1 - (1 + u + u^2/2) exp(-u)
+            lambda_5 = 1 - (1 + u + u^2/2 + u^3/6) exp(-u).
         """
         m = mask.to(xyz_qm.dtype)
         centre = (xyz_qm * m.unsqueeze(-1)).sum(1) / m.sum(1, keepdim=True)
@@ -552,10 +579,20 @@ class PMEElectrostatics(_torch.nn.Module):
         slater = -(1.0 + y) * exp_y * exp_y / r
         damping = -(1.0 + y * (1.0 + 0.5 * y)) * exp_y * r_inv2 / r
 
-        # phi and the valence correction; grad(phi) and minus the damping
-        # correction to the field.
+        # Smeared multipoles, with u = r / s = 2y: (lambda_3 - 1) / r^3 and
+        # 3 (lambda_5 - 1) / r^5.
+        u = 2.0 * y
+        exp_u = exp_y * exp_y
+        p3 = 1.0 + u * (1.0 + 0.5 * u)
+        smearing3 = -p3 * exp_u * r_inv2 / r
+
+        # phi and the valence correction; grad(phi), minus the damping
+        # correction to the field, and the smearing correction to grad(phi).
         scalars = (q.unsqueeze(-1) * _torch.stack([b0, slater], -1)).sum(2)
-        vectors = (q.unsqueeze(-1) * _torch.stack([b1, -damping], -1)).unsqueeze(-1)
+        radial = [b1, -damping]
+        if smeared_multipoles:
+            radial.append(smearing3)
+        vectors = (q.unsqueeze(-1) * _torch.stack(radial, -1)).unsqueeze(-1)
         vectors = (vectors * rr.unsqueeze(-2)).sum(2)
         result = {
             "phi": scalars[..., 0],
@@ -564,14 +601,29 @@ class PMEElectrostatics(_torch.nn.Module):
             "field_damping": vectors[..., 1, :],
             "hessian": _torch.zeros(0, dtype=r.dtype, device=r.device),
         }
+        if smeared_multipoles:
+            result["grad_smearing"] = vectors[..., 2, :]
         if need_hessian:
-            # sum_m q_m (B_2 r r - B_1 1)
-            b2 = (3.0 * b1 + 4.0 * beta**4 * g) * r_inv2
-            qb2r = (q * b2).unsqueeze(-1) * rr
-            hessian = (qb2r.unsqueeze(-1) * rr.unsqueeze(-2)).sum(2)
             eye = _torch.eye(3, dtype=r.dtype, device=r.device)
-            result["hessian"] = hessian - (q * b1).sum(-1)[..., None, None] * eye
+            b2 = (3.0 * b1 + 4.0 * beta**4 * g) * r_inv2
+            result["hessian"] = self._hessian(q, rr, b2, b1, eye)
+            if smeared_multipoles:
+                p5 = p3 + u * u * u / 6.0
+                smearing5 = -3.0 * p5 * exp_u * r_inv2 * r_inv2 / r
+                result["hessian_smearing"] = self._hessian(
+                    q, rr, smearing5, smearing3, eye
+                )
         return result
+
+    @staticmethod
+    def _hessian(q: Tensor, rr: Tensor, f2: Tensor, f1: Tensor, eye: Tensor) -> Tensor:
+        """
+        sum_m q_m (f2 r r - f1 1), for a radial kernel with derivatives
+        grad grad = f2 r r - f1 1, over the MM atoms.
+        """
+        qf2r = (q * f2).unsqueeze(-1) * rr
+        hessian = (qf2r.unsqueeze(-1) * rr.unsqueeze(-2)).sum(2)
+        return hessian - (q * f1).sum(-1)[..., None, None] * eye
 
     def _set_grid(self, cell: Tensor):
         """Set the grid from the first cell, and the B-spline moduli |b(k)|^2."""

@@ -156,6 +156,44 @@ def test_pme_openmm():
     assert (F - F_ref).abs().max() < 1e-5 * F_ref.abs().max()
 
 
+def test_pme_smeared_fields():
+    """The gradient and Hessian on multipoles smeared over the Slater
+    valence densities are those of the point charges plus the short-range
+    smearing corrections (lambda_n - 1) of the nearest images, also with an
+    MM charge right next to a QM atom."""
+    from emle.models import EMLEBase
+
+    L, xyz_qm, xyz_mm, q_mm = _random_box()
+    xyz_mm = torch.cat(
+        [
+            xyz_mm,
+            xyz_qm[:2]
+            + torch.tensor([[0.3, 0.2, -0.1], [-0.6, 0.4, 0.5]], dtype=xyz_qm.dtype),
+        ]
+    )
+    q_mm = torch.cat([q_mm, torch.tensor([0.8, -0.5], dtype=q_mm.dtype)])
+    mesh = PMEElectrostatics(cutoff=9.0, order=6, tolerance=1e-6).double()
+    out = _fields(mesh, xyz_qm, xyz_mm, q_mm, L, smeared_multipoles=True)
+
+    rr = xyz_mm[None] - xyz_qm[:, None]
+    rr = rr - torch.round(rr / L) * L
+    r = rr.norm(dim=-1)
+    s = torch.full_like(r, 0.4)
+    smearing3 = (EMLEBase._get_f1_slater(r, s) - 1.0) / r**3
+    smearing5 = 3.0 * (EMLEBase._get_f2_slater(r, s) - 1.0) / r**5
+    grad = torch.einsum("m,nm,nma->na", q_mm, smearing3, rr)
+    hessian = torch.einsum("m,nm,nma,nmc->nac", q_mm, smearing5, rr, rr)
+    hessian = hessian - torch.einsum("m,nm->n", q_mm, smearing3)[
+        :, None, None
+    ] * torch.eye(3, dtype=r.dtype)
+
+    assert grad.abs().max() > 0.1  # the close charges matter
+    assert torch.allclose(out["grad_smeared"][0] - out["grad"][0], grad, atol=1e-10)
+    assert torch.allclose(
+        out["hessian_smeared"][0] - out["hessian"][0], hessian, atol=1e-10
+    )
+
+
 def test_pme_qm_images_charges():
     """Fields of the periodic images of QM charges match an explicit Ewald
     sum without the central copy."""
@@ -407,6 +445,147 @@ def test_pme_static_multipoles():
         *inputs, cell=cell, external_params=dict(params, theta=traceless)
     )[0]
     assert torch.allclose(E, E_traceless)
+
+
+def _external_params(model, z, xyz_qm, seed=0):
+    """EMLE parameters with random static dipoles and quadrupoles."""
+    torch.manual_seed(seed)
+    n = len(z)
+    s, q_core, q_val, _ = model._emle_base(
+        z[None], xyz_qm[None], torch.zeros(1, dtype=torch.float64)
+    )
+    theta = 0.2 * torch.randn(1, n, 3, 3, dtype=torch.float64)
+    return {
+        "s": s,
+        "q_core": q_core,
+        "q_val": q_val,
+        "a_Thole": model._emle_base.a_Thole,
+        "k_Z": model._emle_base.k_Z,
+        "mu": 0.1 * torch.randn(1, n, 3, dtype=torch.float64),
+        "theta": theta + theta.transpose(-1, -2),
+    }
+
+
+def test_pme_smeared_multipoles():
+    """
+    Smearing the static multipoles changes only short-range interactions,
+    so in a large box it changes the periodic energy as much as the
+    non-periodic one, and the forces with smeared quadrupoles match finite
+    differences.
+    """
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    kwargs = dict(dtype=torch.float64, method="mechanical")
+    pme = dict(electrostatics="pme", pme_tolerance=1e-6, pme_order=6)
+    params = _external_params(EMLE(**kwargs), z, xyz_qm)
+    inputs = (z[None], q_mm[None], xyz_qm[None], xyz_mm[None])
+
+    def smearing(cell, **options):
+        point, smeared = [
+            EMLE(**kwargs, **options, smeared_multipoles=smear)(
+                *inputs, cell=cell, external_params=params
+            )[0]
+            for smear in [False, True]
+        ]
+        return smeared - point
+
+    cell = torch.eye(3, dtype=torch.float64) * 120.0
+    reference = smearing(None)
+    assert abs(reference.item()) > 1e-5
+    # The trace of the smeared quadrupoles picks up the mesh error in the
+    # trace of the Hessian, about 1e-8 here.
+    assert torch.allclose(smearing(cell, **pme), reference, rtol=0.0, atol=3e-8)
+
+    cell = torch.eye(3, dtype=torch.float64) * 30.0
+    model = EMLE(**kwargs, **pme, pme_cutoff=9.0, smeared_multipoles=True)
+    a = xyz_qm.clone().requires_grad_()
+    E = model(
+        z[None], q_mm[None], a[None], xyz_mm[None], cell=cell, external_params=params
+    ).sum()
+    (g,) = torch.autograd.grad(E, a)
+
+    def energy(x):
+        return model(
+            z[None],
+            q_mm[None],
+            x[None],
+            xyz_mm[None],
+            cell=cell,
+            external_params=params,
+        ).sum()
+
+    h = 1e-5
+    plus, minus = xyz_qm.clone(), xyz_qm.clone()
+    plus[2, 0] += h
+    minus[2, 0] -= h
+    fd = (energy(plus) - energy(minus)) / (2 * h)
+    assert torch.isclose(g[2, 0], fd, rtol=1e-6, atol=1e-10)
+
+
+def test_pme_overflow():
+    """When more MM atoms come within the cutoff than the capacity set on
+    the first call, the model warns and pme_overflow is True."""
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    cell = torch.eye(3, dtype=torch.float64) * 60.0
+    model = EMLE(dtype=torch.float64, electrostatics="pme", pme_cutoff=6.0)
+    model(z, q_mm, xyz_qm, xyz_mm, cell=cell)
+    assert not model.pme_overflow
+
+    # All MM atoms within 4 Angstrom of the QM centre.
+    centre = xyz_qm.mean(0)
+    direction = xyz_mm - centre
+    direction = direction / direction.norm(dim=1, keepdim=True)
+    close = centre + 4.0 * direction
+    with pytest.warns(UserWarning, match="pme_cutoff"):
+        model(z, q_mm, xyz_qm, close, cell=cell)
+    assert model.pme_overflow
+
+
+def test_pme_small_box():
+    """A cell too small for pme_cutoff and the QM region gives a warning."""
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    model = EMLE(dtype=torch.float64, electrostatics="pme", pme_cutoff=12.0)
+    with pytest.warns(UserWarning, match="cutoff"):
+        model(z, q_mm, xyz_qm, xyz_mm, cell=torch.eye(3, dtype=torch.float64) * 20.0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_pme_cuda_graph():
+    """The energy and forces captured in a CUDA graph, replayed for new
+    positions, are those of the eager model."""
+    device = torch.device("cuda")
+    z, q_mm, xyz_qm, xyz_mm = [x.to(device) for x in _inputs(torch.float32)]
+    cell = torch.eye(3, device=device) * 30.0
+    model = EMLE(device=device, dense_aev=True, electrostatics="pme", pme_cutoff=9.0)
+    xq = xyz_qm.clone().requires_grad_()
+    xm = xyz_mm.clone().requires_grad_()
+
+    def step():
+        E = model(z, q_mm, xq, xm, cell=cell).sum()
+        return (E,) + torch.autograd.grad(E, (xq, xm))
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            step()
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = step()
+
+    torch.manual_seed(0)
+    new_qm = xyz_qm + 0.05 * torch.randn_like(xyz_qm)
+    new_mm = xyz_mm + 0.05 * torch.randn_like(xyz_mm)
+    with torch.no_grad():
+        xq.copy_(new_qm)
+        xm.copy_(new_mm)
+    graph.replay()
+    replayed = [x.clone() for x in outputs]
+
+    xq = new_qm.clone().requires_grad_()
+    xm = new_mm.clone().requires_grad_()
+    for a, b in zip(replayed, step()):
+        assert torch.allclose(a, b, rtol=1e-5, atol=1e-6)
 
 
 @pytest.mark.parametrize("qm_images", [False, True])
