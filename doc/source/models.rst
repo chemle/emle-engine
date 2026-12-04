@@ -98,6 +98,64 @@ charges of the QM atoms and the switched MM charges. Only the short-range
 interactions are replaced, so the net charges cancel.
 
 
+Periodic electrostatics
+-----------------------
+
+Instead of truncating the embedding at a cutoff, the models can sum the QM/MM
+electrostatics over all periodic images of the MM charges by particle mesh
+Ewald (PME), with tin-foil (conducting) boundary conditions. Create the model with
+``electrostatics="pme"``, and pass every MM atom and the cell when calling it:
+
+.. code-block:: python
+
+    model = ANI2xEMLE(electrostatics="pme", pme_cutoff=12.0)
+
+    energy = model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell=cell)
+
+The MM atoms can be in any image, and the QM region is made whole. The
+static energy, including any static dipoles and quadrupoles, and the field
+that induces the QM dipoles then include every image of the MM charges, and
+a net charge entering or leaving the region around the QM atoms gives no
+artefacts. ``cutoff``, ``preprocess`` and the switching function are not
+used.
+
+``pme_cutoff`` (in Angstrom) is the real-space cutoff. Only the QM/MM pairs
+are summed in real space, so a long cutoff is cheap, and it sets the
+splitting of the Ewald sum with ``pme_tolerance``. It must be shorter than
+half the cell width minus the size of the QM region, and the model warns
+if it is not. ``pme_order`` is the order of the B-splines, which must be 5 or
+more with static quadrupoles. By default it is 4, and 5 for
+``MACEEMLEJoint`` when it predicts quadrupoles. The model warns if
+quadrupoles reach the PME sum with a lower order. ``pme_spacing`` is the
+grid spacing, set from ``pme_tolerance`` by default.
+With the defaults, the relative errors in the forces are about 1e-4.
+
+With ``qm_images=True``, the QM charges and static multipoles also interact
+with the periodic images of the QM region, which also polarise the induced
+dipoles. The interactions within the central copy of the QM region are those
+of the in vacuo model, and are not included. The induced dipoles of the
+images do not act back on the QM region, which changes the induction energy
+by a fraction of about 4 pi alpha / (3 V), for alpha the polarizability of
+the QM region and V the cell volume.
+
+PME keeps the shapes of all tensors fixed after the first call, so it can be
+captured in a CUDA graph. The real-space sum runs over a fixed number of MM
+atoms, 1.5 times the number within ``pme_cutoff`` of the QM region on the
+first call. If more MM atoms come within ``pme_cutoff`` later, the most
+distant of them are left out. The model then warns (outside a CUDA graph),
+and its ``pme_overflow`` property is ``True``.
+
+Static multipoles
+-----------------
+
+Static dipoles and quadrupoles, such as those of ``MACEEMLEJoint``, are point
+multipoles by default. With ``smeared_multipoles=True``, they are smeared
+over the Slater valence density of their atom, which damps their
+interaction with MM charges close to the QM atoms. MBIS gives the multipoles
+as moments of the atomic densities, but not how they are spread, so this is
+a model choice. It works with the cutoff and with PME.
+
+
 CUDA graphs
 -----------
 

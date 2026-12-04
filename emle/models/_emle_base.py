@@ -777,9 +777,17 @@ class EMLEBase(_torch.nn.Module):
         mesh_data: Tuple[Tensor, Tensor, Tensor, Tensor],
         mu: Optional[Tensor] = None,
         theta: Optional[Tensor] = None,
+        s: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Calculate the static electrostatic energy.
+
+        With 's', the static dipoles and quadrupoles are smeared over the
+        Slater valence density of their atom, rho = exp(-r/s) / (8 pi s^3),
+        as derivatives of it: their potentials are those of point multipoles
+        damped by lambda_3(r/s) and lambda_5(r/s) (see _get_f1_slater and
+        _get_f2_slater), finite at every distance. Without it they are point
+        multipoles.
 
         Parameters
         ----------
@@ -800,7 +808,12 @@ class EMLEBase(_torch.nn.Module):
             QM static atomic dipoles.
 
         theta: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS, 3, 3)
-            QM static atomic quadrupoles (symmetric traceless Cartesian).
+            QM static atomic quadrupoles: second moments of the atomic charge
+            densities, traced or traceless (the trace of a point quadrupole
+            gives no potential).
+
+        s: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS,)
+            MBIS valence widths, to smear the dipoles and quadrupoles.
 
         Returns
         -------
@@ -812,14 +825,23 @@ class EMLEBase(_torch.nn.Module):
         vpot_q_core = EMLEBase._get_vpot_q(q_core, mesh_data[0])
         vpot_q_val = EMLEBase._get_vpot_q(q_val, mesh_data[1])
         vpot_static = vpot_q_core + vpot_q_val
-        if mu is not None:
-            vpot_mu = EMLEBase._get_vpot_mu(mu, mesh_data[2])
-            vpot_static = vpot_static + vpot_mu
-        if theta is not None:
-            vpot_theta = EMLEBase._get_vpot_theta(
-                theta, mesh_data[0], mesh_data[2], mesh_data[3]
-            )
-            vpot_static = vpot_static + vpot_theta
+        if mu is not None or theta is not None:
+            r_inv, T1, r = mesh_data[0], mesh_data[2], mesh_data[3]
+            if s is not None:
+                width = _torch.where(s > 0.0, s, 1.0).unsqueeze(-1)
+                lambda3 = EMLEBase._get_f1_slater(r, width)
+                lambda5 = EMLEBase._get_f2_slater(r, width)
+            else:
+                lambda3 = _torch.ones_like(r)
+                lambda5 = lambda3
+            if mu is not None:
+                vpot_static = vpot_static + EMLEBase._get_vpot_mu(
+                    mu, T1 * lambda3.unsqueeze(-1)
+                )
+            if theta is not None:
+                vpot_static = vpot_static + EMLEBase._get_vpot_theta(
+                    theta, r_inv, T1, r, lambda3, lambda5
+                )
         return _torch.sum(vpot_static * charges_mm, dim=1)
 
     @staticmethod
@@ -987,20 +1009,33 @@ class EMLEBase(_torch.nn.Module):
         return -_torch.sum(T1 * mu.unsqueeze(2), dim=(1, 3))
 
     @staticmethod
-    def _get_vpot_theta(theta: Tensor, r_inv: Tensor, T1: Tensor, r: Tensor) -> Tensor:
+    def _get_vpot_theta(
+        theta: Tensor,
+        r_inv: Tensor,
+        T1: Tensor,
+        r: Tensor,
+        lambda3: Tensor,
+        lambda5: Tensor,
+    ) -> Tensor:
         """
         Internal method to calculate the electrostatic potential generated
-        by atomic quadrupoles.
+        by atomic quadrupoles, theta : grad grad phi / 2 for the potential
+        phi of a unit charge,
 
-        The potential at an MM site from a Cartesian quadrupole theta at
-        displacement rr is theta_ab (3 rr_a rr_b - r^2 delta_ab) / (2 r^5).
-        Since T1 = -rr / r^3, rr_a rr_b / r^5 = r T1_a T1_b.
+            phi(R_m) = sum_i theta_i,ab (3 lambda_5 r_a r_b - lambda_3 r^2 delta_ab) / (2 r^5),
+
+        with r = R_m - R_i, theta_i the second moment of the charge density
+        of atom i, and lambda_3 = lambda_5 = 1 for point quadrupoles or the
+        Slater damping factors for quadrupoles smeared over the valence
+        densities (see _get_f1_slater and _get_f2_slater). For a point
+        quadrupole the kernel is traceless, so the trace of theta gives no
+        potential. With T1 = -r / r^3, r_a r_b / r^5 = r T1_a T1_b.
 
         Parameters
         ----------
 
         theta: torch.Tensor (N_BATCH, MAX_QM_ATOMS, 3, 3)
-            Atomic quadrupoles (symmetric, traceless).
+            Atomic quadrupoles (symmetric).
 
         r_inv: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS)
             Inverse distances, zero for excluded pairs.
@@ -1011,6 +1046,12 @@ class EMLEBase(_torch.nn.Module):
         r: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS)
             Distances.
 
+        lambda3: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS)
+            Damping of the delta_ab / r^3 part.
+
+        lambda5: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS)
+            Damping of the r_a r_b / r^5 part.
+
         Returns
         -------
 
@@ -1018,8 +1059,8 @@ class EMLEBase(_torch.nn.Module):
             Electrostatic potential over MM atoms.
         """
         return 1.5 * _torch.einsum(
-            "ijab,ijka,ijkb,ijk->ik", theta, T1, T1, r
-        ) - 0.5 * _torch.einsum("ijaa,ijk->ik", theta, r_inv**3)
+            "ijab,ijka,ijkb,ijk->ik", theta, T1, T1, r * lambda5
+        ) - 0.5 * _torch.einsum("ijaa,ijk->ik", theta, lambda3 * r_inv**3)
 
     @staticmethod
     def _get_mesh_data(
@@ -1089,6 +1130,35 @@ class EMLEBase(_torch.nn.Module):
         # Closed form of T0_slater(r, s) * r - exp(-r / s) / s * (0.5 + r / (2 * s)) * r
         x = r / s
         return 1 - (1 + x * (1 + 0.5 * x)) * _torch.exp(-x)
+
+    @staticmethod
+    def _get_f2_slater(r: Tensor, s: Tensor) -> Tensor:
+        """
+        Internal method, calculates the damping of the field gradient of a
+        Slater density, lambda_5 in
+
+            grad grad phi = 3 lambda_5 r r / r^5 - lambda_3 / r^3,
+
+        for phi the potential of rho = exp(-r/s) / (8 pi s^3) (lambda_3 is
+        _get_f1_slater), the damping of the potential of a traceless
+        quadrupole smeared over rho.
+
+        Parameters
+        ----------
+
+        r: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS)
+            Distances from QM to MM atoms.
+
+        s: torch.Tensor (N_BATCH, MAX_QM_ATOMS, 1)
+            MBIS valence widths.
+
+        Returns
+        -------
+
+        result: torch.Tensor (N_BATCH, MAX_QM_ATOMS, MAX_MM_ATOMS)
+        """
+        x = r / s
+        return 1 - (1 + x * (1 + x * (0.5 + x / 6.0))) * _torch.exp(-x)
 
     @staticmethod
     def _get_T0_slater(r: Tensor, s: Tensor) -> Tensor:

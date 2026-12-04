@@ -1,0 +1,934 @@
+# SPDX-FileCopyrightText: 2023-2026 The EMLE-Engine developers
+# SPDX-License-Identifier: MIT
+
+r"""Periodic QM/MM electrostatics by particle mesh Ewald.
+
+What is computed
+----------------
+EMLE's electrostatic energy is linear in a few fields at the QM atoms. For
+the MM charges :math:`q_m`, summed over all their periodic images, with
+:math:`\mathbf r = R_m - R_i`:
+
+.. math::
+
+    \phi_i = \sum_m \frac{q_m}{r},\quad
+    \phi^\mathrm{val}_i = \sum_m q_m\, T_0^\mathrm{Slater}(r, s_i),\quad
+    \nabla\phi_i,\quad \nabla\nabla\phi_i,\quad
+    E^\mathrm{damp}_i = -\sum_m q_m f_1(r, 2 s_i) \frac{\mathbf r}{r^3}
+
+The QM atoms carry core charges (points), valence charges (Slater densities
+of width :math:`s_i`), optional static dipoles :math:`\mu_i` and traceless
+quadrupoles :math:`\Theta_i`, and dipoles induced by :math:`E^\mathrm{damp}`:
+
+.. math::
+
+    E_\mathrm{static} = \sum_i \Big[ q^\mathrm{core}_i \phi_i
+        + q^\mathrm{val}_i \phi^\mathrm{val}_i + \mu_i\cdot\nabla\phi_i
+        + \tfrac12 \Theta_i : \nabla\nabla\phi_i \Big],
+    \qquad
+    E_\mathrm{ind} = \tfrac12 \sum_i \mu^\mathrm{ind}_i\cdot\nabla\phi_i
+
+Optionally, the QM multipoles also interact with all periodic images of the
+QM region (but not with the rest of the central copy, which is the vacuum
+model's). Their fields :math:`\phi^\mathrm{img}` at the QM atoms add
+
+.. math::
+
+    E_\mathrm{img} = \tfrac12 \sum_i \Big[ q_i \phi^\mathrm{img}_i
+        + \mu_i\cdot\nabla\phi^\mathrm{img}_i
+        + \tfrac12 \Theta_i : \nabla\nabla\phi^\mathrm{img}_i \Big]
+
+and :math:`-\nabla\phi^\mathrm{img}` to the field on the induced dipoles.
+
+Ewald splitting
+---------------
+:math:`1/r = \operatorname{erfc}(\beta r)/r + \operatorname{erf}(\beta r)/r`.
+For a radial kernel :math:`g(r)`, let :math:`B_0 = g` and
+:math:`B_{n+1} = -B_n'/r`. The fields of a source with charge q, dipole
+:math:`\mu` and traceless quadrupole :math:`\Theta`, at :math:`\mathbf x`
+from it, are then
+
+.. math::
+
+    \phi = q B_0 + B_1\,\mu\cdot\mathbf x
+           + \tfrac12 B_2\,\mathbf x\cdot\Theta\cdot\mathbf x,
+    \qquad \nabla B_n = -B_{n+1}\mathbf x
+
+*Near part* (:math:`\operatorname{erfc}`): MM charges within the cutoff
+:math:`r_c` (minimum image), with the recursion
+
+.. math::
+
+    B_n = \Big[(2n-1) B_{n-1}
+          + \frac{(2\beta^2)^n}{\beta\sqrt\pi} e^{-\beta^2 r^2}\Big] / r^2
+
+The Slater densities and the field damping differ from points only at short
+range, so they are near-part corrections too:
+:math:`T_0^\mathrm{Slater} - 1/r` and :math:`(f_1 - 1)\,\mathbf r / r^3`.
+
+*Far part* (:math:`\operatorname{erf}`), smooth PME (Essmann et al., J.
+Chem. Phys. 103, 8577 (1995)): sources are spread on a grid with cardinal
+B-splines :math:`M_p` of order p (dipoles and quadrupoles with their first
+and second derivatives), convolved with
+
+.. math::
+
+    \frac{4\pi}{V k^2} \frac{e^{-k^2/4\beta^2}}{|b(k)|^2}
+
+by FFT, and interpolated at the QM atoms with the same B-splines. The k = 0
+term is dropped (tin-foil boundary conditions, neutralising background),
+which adds :math:`-\pi Q_\mathrm{QM} Q_\mathrm{MM} / V\beta^2` (and
+:math:`-\pi Q_\mathrm{QM}^2 / 2 V\beta^2` with the QM images).
+
+The QM images are the far part of the QM sources minus that of the central
+copy (every pair, including each source with itself). With :math:`r_c`
+shorter than the cell width minus the size of the QM region, no image is
+within the cutoff, so the images have no near part. The fields of all the
+multipoles of the central copy come from the Cartesian interaction tensors
+:math:`T^{(n)} = \nabla^n B_0` of :math:`\operatorname{erf}(\beta r)/r`
+(see :func:`_interaction_tensors`), whose kernels are smooth at r = 0:
+
+.. math::
+
+    B_n = \frac{2^{n+1}\beta^{2n+1}}{\sqrt\pi}
+          \sum_{k \ge 0} \frac{(-\beta^2 r^2)^k}{k!\,(2n + 2k + 1)}
+
+Implementation
+--------------
+Plain PyTorch, so that the model can be scripted. Forces on the MM atoms
+(through the spreading) and on the QM atoms come from autograd. Shapes are
+static after the first call, which sets the grid and the number of MM atoms
+in the near part, so the whole calculation can be captured in a CUDA graph.
+
+On a GPU the cost is in spreading the MM charges, p^3 grid points each,
+and in the number of kernels, not in the FFT: a low order on a fine grid is
+the fastest for a given accuracy, and the B-splines, the Ewald kernel and the
+interaction tensors are evaluated as a few contractions with constant
+tables rather than as recursions.
+
+Units: bohr and atomic units throughout.
+"""
+
+__all__ = ["PMEElectrostatics"]
+
+import math as _math
+from typing import Dict, List, Optional, Tuple
+
+import torch as _torch
+from torch import Tensor
+
+from ._utils import _cell_and_inverse, _det
+
+
+def _fft_size(n: int) -> int:
+    """The smallest size >= n whose only prime factors are 2, 3, 5 and 7."""
+    smooth = False
+    while not smooth:
+        m = n
+        for p in [2, 3, 5, 7]:
+            while m % p == 0:
+                m = m // p
+        smooth = m == 1
+        if not smooth:
+            n += 1
+    return n
+
+
+def _bspline_coefficients(order: int) -> List[List[float]]:
+    r"""
+    Polynomial pieces of the cardinal B-spline :math:`M_p` of order p:
+    :math:`M_p(w + k) = \sum_j C_{kj} w^j` for :math:`w \in [0, 1)` and
+    k = 0, ..., p - 1, from :math:`M_1 = 1` on [0, 1) and
+
+    .. math::
+        M_n(x) = \frac{x}{n-1} M_{n-1}(x) + \frac{n-x}{n-1} M_{n-1}(x-1)
+    """
+    pieces = [[1.0]]
+    for n in range(2, order + 1):
+        new = []
+        for k in range(n):
+            here = pieces[k] + [0.0] if k < n - 1 else [0.0] * n
+            left = pieces[k - 1] + [0.0] if k > 0 else [0.0] * n
+            # (w + k) M_{n-1}(w + k) + (n - k - w) M_{n-1}(w + k - 1)
+            piece = [k * here[j] + (n - k) * left[j] for j in range(n)]
+            for j in range(1, n):
+                piece[j] += here[j - 1] - left[j - 1]
+            new.append([c / (n - 1) for c in piece])
+        pieces = new
+    return pieces
+
+
+def _apply_cell(xyz: Tensor, matrix: Tensor) -> Tensor:
+    """
+    xyz @ matrix for (BATCH, N, 3) and (BATCH, 3, 3), as a broadcast sum,
+    which is faster than a batched matrix product for 3 x 3.
+    """
+    return (xyz.unsqueeze(-1) * matrix.unsqueeze(1)).sum(-2)
+
+
+def _interaction_tensors() -> Tuple[
+    List[List[int]], List[List[float]], List[List[int]]
+]:
+    r"""
+    The Cartesian interaction tensors of a radial kernel, :math:`T^{(n)} =
+    \nabla^n B_0(|\mathbf x|)` for n = 0, ..., 4 (all 3^n components, in
+    order: 1 + 3 + 9 + 27 + 81 = 121), as a linear map of the features
+    :math:`B_k x^a y^b z^c` (k = 0, ..., 4, a + b + c <= 4). Each component
+    is a sum over the ways to pair up m of its indices,
+
+    .. math::
+        T_{a_1 \ldots a_n} = \sum_\mathrm{pairings} (-1)^{n-m} B_{n-m}
+            \delta_{a_i a_j} \cdots x_{a_k} \cdots
+
+    Returns the monomial exponents (35, 3), the map (5 * 35, 121), and the
+    indices of each component (an empty list, [a], [a, b], ...).
+    """
+    monomials = [
+        [a, b, c]
+        for a in range(5)
+        for b in range(5)
+        for c in range(5)
+        if a + b + c <= 4
+    ]
+    components: List[List[int]] = []
+    for n in range(5):
+        for flat in range(3**n):
+            components.append([(flat // 3 ** (n - 1 - i)) % 3 for i in range(n)])
+
+    def pairings(indices: List[int]) -> List[Tuple[int, List[int]]]:
+        """(number of pairs, unpaired indices) of each pairing with all
+        paired indices equal (the others give delta = 0)."""
+        if len(indices) == 0:
+            return [(0, [])]
+        first, rest = indices[0], indices[1:]
+        result = [(m, [first] + unpaired) for m, unpaired in pairings(rest)]
+        for i in range(len(rest)):
+            if rest[i] == first:
+                others = rest[:i] + rest[i + 1 :]
+                result += [(m + 1, unpaired) for m, unpaired in pairings(others)]
+        return result
+
+    linear_map = [[0.0] * len(components) for _ in range(5 * len(monomials))]
+    for column, indices in enumerate(components):
+        n = len(indices)
+        for m, unpaired in pairings(indices):
+            exponents = [unpaired.count(c) for c in range(3)]
+            row = (n - m) * len(monomials) + monomials.index(exponents)
+            linear_map[row][column] += (-1.0) ** (n - m)
+    return monomials, linear_map, components
+
+
+def _double_factorial(n: int) -> float:
+    """(2n - 1)!!"""
+    result = 1.0
+    for k in range(1, 2 * n, 2):
+        result *= k
+    return result
+
+
+class PMEElectrostatics(_torch.nn.Module):
+    """
+    Fields of periodic MM charges (and, optionally, of the periodic images
+    of the QM multipoles) at the QM atoms, by particle mesh Ewald.
+    """
+
+    __constants__ = ["_order", "_cutoff", "_beta", "_headroom"]
+
+    def __init__(
+        self,
+        cutoff: float,
+        order: int = 4,
+        spacing: float = 0.0,
+        tolerance: float = 2e-5,
+        headroom: float = 1.5,
+    ):
+        """
+        Constructor.
+
+        Parameters
+        ----------
+
+        cutoff: float
+            Real-space cutoff in bohr.
+
+        order: int
+            B-spline order: at least 5 for continuous forces with
+            quadrupoles, whose forces use third derivatives of the splines.
+
+        spacing: float
+            Grid spacing in bohr. If 0, it is set from 'tolerance', as in
+            OpenMM.
+
+        tolerance: float
+            Ewald error tolerance, which sets the splitting parameter,
+            beta = sqrt(-ln(2 tol)) / r_c, and the default grid spacing.
+
+        headroom: float
+            The near part uses a fixed number of MM atoms, the nearest to
+            the QM region, so that shapes are static: this factor times the
+            number within the cutoff on the first call.
+        """
+        super().__init__()
+        if order < 4:
+            raise ValueError("'order' must be at least 4")
+        self._order = int(order)
+        self._cutoff = float(cutoff)
+        self._beta = _math.sqrt(-_math.log(2.0 * tolerance)) / self._cutoff
+        self._headroom = float(headroom)
+        if spacing <= 0.0:
+            # OpenMM: K = 2 beta L / (3 tol^(1/5))
+            spacing = 3.0 * tolerance**0.2 / (2.0 * self._beta)
+        self._spacing = float(spacing)
+
+        # B-splines: M_p, M_p' and M_p'' on each piece, as polynomials in w,
+        # (derivative order, piece k, power j).
+        pieces = _bspline_coefficients(self._order)
+        coefficients = [pieces]
+        for _ in range(2):
+            pieces = [
+                [(j + 1) * piece[j + 1] for j in range(self._order - 1)] + [0.0]
+                for piece in pieces
+            ]
+            coefficients.append(pieces)
+        self.register_buffer(
+            "_coefficients", _torch.tensor(coefficients, dtype=_torch.float64)
+        )
+
+        # Stencil components: phi, d_x, d_y, d_z, d_xx, d_yy, d_zz, d_xy,
+        # d_xz, d_yz. Their derivative orders along x, y and z; d_xx, ...,
+        # d_yz as a symmetric 3 x 3; and the components of a quadrupole,
+        # 1/2 Theta'_aa and Theta'_ab (a < b), from the flattened Theta'.
+        self.register_buffer(
+            "_derivatives",
+            _torch.tensor(
+                [
+                    [0, 1, 0, 0, 2, 0, 0, 1, 1, 0],
+                    [0, 0, 1, 0, 0, 2, 0, 1, 0, 1],
+                    [0, 0, 0, 1, 0, 0, 2, 0, 1, 1],
+                ]
+            ),
+        )
+        self.register_buffer(
+            "_hessian_components", _torch.tensor([4, 7, 8, 7, 5, 9, 8, 9, 6])
+        )
+        self.register_buffer(
+            "_quadrupole_components", _torch.tensor([0, 4, 8, 1, 2, 5])
+        )
+        self.register_buffer(
+            "_quadrupole_factors", _torch.tensor([0.5, 0.5, 0.5, 1.0, 1.0, 1.0])
+        )
+
+        # Grid, set on the first call: its size, the integer wave vectors
+        # along each axis of the rfft grid, and 1 / |b(m)|^2, zero at m = 0.
+        self._grid: List[int] = [0, 0, 0]
+        self.register_buffer("_grid_size", _torch.zeros(3, dtype=_torch.long))
+        self.register_buffer("_m0", _torch.zeros(0))
+        self.register_buffer("_m1", _torch.zeros(0))
+        self.register_buffer("_m2", _torch.zeros(0))
+        self.register_buffer("_inverse_moduli", _torch.zeros(0))
+
+        # Near part: the number of MM atoms, set on the first call, and
+        # whether the nearest 'capacity' MM atoms were all within the cutoff,
+        # so that some may have been left out (checked without a host sync).
+        self._capacity = 0
+        self.register_buffer("overflow", _torch.zeros((), dtype=_torch.bool))
+
+        # QM images. The erf(beta r) / r kernels B_0, ..., B_4 (see
+        # _erf_kernels): the series coefficients, C_kn = 2^(n+1) beta^(2n+1)
+        # (-1)^k / (sqrt(pi) k! (2n + 2k + 1)) for k < 12 (the first term
+        # left out is below 1e-8 at x = 1), and the closed form's terms,
+        # 2^m / (sqrt(pi) (2m - 1)!!).
+        beta = self._beta
+        n_terms = 12
+        series = [
+            [
+                2.0 ** (n + 1)
+                * beta ** (2 * n + 1)
+                * (-1.0) ** k
+                / (_math.sqrt(_math.pi) * _math.factorial(k) * (2 * n + 2 * k + 1))
+                for n in range(5)
+            ]
+            for k in range(n_terms)
+        ]
+        erf_terms = [
+            2.0**m / (_math.sqrt(_math.pi) * _double_factorial(m)) for m in range(1, 5)
+        ]
+        double_factorials = [_double_factorial(n) for n in range(5)]
+        float64 = _torch.float64
+        self.register_buffer("_series", _torch.tensor(series, dtype=float64))
+        self.register_buffer("_series_powers", _torch.arange(1, n_terms, dtype=float64))
+        self.register_buffer("_erf_terms", _torch.tensor(erf_terms, dtype=float64))
+        self.register_buffer("_odd_powers", _torch.arange(1, 8, 2, dtype=float64))
+        self.register_buffer("_even_powers", _torch.arange(5, dtype=float64))
+        self.register_buffer(
+            "_double_factorials", _torch.tensor(double_factorials, dtype=float64)
+        )
+
+        # The interaction tensors as a map of the features B_k x^a y^b z^c,
+        # and, for each (field, source) pair of the 13 components of
+        # (phi, grad, Hessian) and (charge, dipole, quadrupole), the
+        # component of T^(n + n') that couples them.
+        monomials, linear_map, components = _interaction_tensors()
+        low = [c for c in components if len(c) <= 2]
+        field_source = [components.index(a + b) for a in low for b in low]
+        self.register_buffer("_monomials", _torch.tensor(monomials).t().contiguous())
+        self.register_buffer("_linear_map", _torch.tensor(linear_map, dtype=float64))
+        self.register_buffer("_field_source", _torch.tensor(field_source))
+
+    def forward(
+        self,
+        xyz_qm: Tensor,
+        mask: Tensor,
+        s: Tensor,
+        xyz_mm: Tensor,
+        charges_mm: Tensor,
+        cell: Tensor,
+        need_hessian: bool = True,
+        qm_charges: Optional[Tensor] = None,
+        qm_dipoles: Optional[Tensor] = None,
+        qm_quadrupoles: Optional[Tensor] = None,
+        smeared_multipoles: bool = False,
+    ) -> Dict[str, Tensor]:
+        """
+        Fields at the QM atoms.
+
+        Parameters
+        ----------
+
+        xyz_qm: torch.Tensor (N_BATCH, N_QM_ATOMS, 3)
+            QM positions in bohr. The QM region must be whole.
+
+        mask: torch.Tensor (N_BATCH, N_QM_ATOMS)
+            Whether each QM atom is real (not padding).
+
+        s: torch.Tensor (N_BATCH, N_QM_ATOMS)
+            MBIS valence widths in bohr.
+
+        xyz_mm: torch.Tensor (N_BATCH, N_MM_ATOMS, 3)
+            MM positions in bohr (any image).
+
+        charges_mm: torch.Tensor (N_BATCH, N_MM_ATOMS)
+            MM charges.
+
+        cell: torch.Tensor (N_BATCH, 3, 3)
+            Cell vectors (rows) in bohr. The cutoff must be shorter than the
+            cell width minus the size of the QM region (half the cell width
+            minus that size, without QM images).
+
+        need_hessian: bool
+            Whether to compute the Hessian of the potentials (for
+            quadrupoles).
+
+        qm_charges: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS)
+            QM charges. If given, the fields of the periodic images of the
+            QM multipoles are also computed.
+
+        qm_dipoles: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS, 3)
+            QM static dipoles, for the QM images.
+
+        qm_quadrupoles: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS, 3, 3)
+            QM static traceless quadrupoles, for the QM images.
+
+        smeared_multipoles: bool
+            Whether to also compute the fields on static dipoles and
+            quadrupoles smeared over the Slater valence densities.
+
+        Returns
+        -------
+
+        result: Dict[str, torch.Tensor]
+            At each QM atom, for the MM charges: "phi" (point-charge
+            potential) and "phi_val" (potential on the Slater valence
+            density) (N_BATCH, N_QM_ATOMS); "grad" (gradient of phi, minus
+            the field) and "field_damped" (N_BATCH, N_QM_ATOMS, 3); "hessian"
+            (N_BATCH, N_QM_ATOMS, 3, 3), empty unless 'need_hessian'. With
+            QM images, "phi_img", "grad_img" and "hessian_img" for them.
+            With 'smeared_multipoles', "grad_smeared" and (with
+            'need_hessian') "hessian_smeared", the gradient and Hessian of
+            the potential on the smeared multipoles. Also "background"
+            (N_BATCH,), pi / (V beta^2), the energy of the neutralising
+            background per product of total charges.
+        """
+        if self._grid[0] == 0:
+            self._set_grid(cell)
+        cell, inv_cell = _cell_and_inverse(cell)
+        volume = _det(cell).abs()
+        m = mask.to(xyz_qm.dtype)
+
+        near = self._near(
+            xyz_qm,
+            mask,
+            s,
+            xyz_mm,
+            charges_mm,
+            cell,
+            inv_cell,
+            need_hessian,
+            smeared_multipoles,
+        )
+        far = self._far(
+            xyz_qm,
+            xyz_mm,
+            charges_mm,
+            inv_cell,
+            volume,
+            need_hessian,
+            qm_charges,
+            qm_dipoles,
+            qm_quadrupoles,
+        )
+
+        phi = (near["phi"] + far["phi"]) * m
+        grad = (near["grad"] + far["grad"]) * m.unsqueeze(-1)
+        result: Dict[str, Tensor] = {
+            "phi": phi,
+            "phi_val": phi + near["phi_val"] * m,
+            "grad": grad,
+            "field_damped": -grad + near["field_damping"] * m.unsqueeze(-1),
+            "hessian": far["hessian"],
+            "background": _math.pi / (volume * self._beta**2),
+        }
+        if need_hessian:
+            result["hessian"] = (near["hessian"] + far["hessian"]) * m[..., None, None]
+        if smeared_multipoles:
+            result["grad_smeared"] = grad + near["grad_smearing"] * m.unsqueeze(-1)
+            if need_hessian:
+                result["hessian_smeared"] = (
+                    result["hessian"] + near["hessian_smearing"] * m[..., None, None]
+                )
+
+        if qm_charges is not None:
+            central = self._central_copy(xyz_qm, qm_charges, qm_dipoles, qm_quadrupoles)
+            result["phi_img"] = (far["phi_img"] - central[..., 0]) * m
+            result["grad_img"] = (far["grad_img"] - central[..., 1:4]) * m.unsqueeze(-1)
+            result["hessian_img"] = far["hessian_img"]
+            if need_hessian:
+                hessian = central[..., 4:].unflatten(-1, (3, 3))
+                result["hessian_img"] = (far["hessian_img"] - hessian) * m[
+                    ..., None, None
+                ]
+        return result
+
+    def _near(
+        self,
+        xyz_qm: Tensor,
+        mask: Tensor,
+        s: Tensor,
+        xyz_mm: Tensor,
+        charges_mm: Tensor,
+        cell: Tensor,
+        inv_cell: Tensor,
+        need_hessian: bool,
+        smeared_multipoles: bool = False,
+    ) -> Dict[str, Tensor]:
+        """
+        Near part, over a fixed number of MM atoms: those nearest to the QM
+        region, imaged next to it. Atoms beyond the cutoff get no weight.
+
+        With 'smeared_multipoles', also the short-range corrections that
+        turn the gradient and Hessian of the point-charge potential into
+        those on multipoles smeared over the Slater valence densities,
+        exp(-r/s) / (8 pi s^3): with u = r / s,
+
+            grad:       (lambda_3 - 1) r / r^3
+            Hessian:    3 (lambda_5 - 1) r r / r^5 - (lambda_3 - 1) / r^3
+
+            lambda_3 = 1 - (1 + u + u^2/2) exp(-u)
+            lambda_5 = 1 - (1 + u + u^2/2 + u^3/6) exp(-u).
+        """
+        m = mask.to(xyz_qm.dtype)
+        centre = (xyz_qm * m.unsqueeze(-1)).sum(1) / m.sum(1, keepdim=True)
+        shift = _torch.round(_apply_cell(xyz_mm - centre.unsqueeze(1), inv_cell))
+        xyz_mm = xyz_mm - _apply_cell(shift.detach(), cell)
+        distance = _torch.cdist(xyz_qm.detach(), xyz_mm.detach())
+        distance = distance.masked_fill(~mask.unsqueeze(-1), float("inf")).min(1).values
+
+        if self._capacity == 0:
+            count = int((distance < self._cutoff).sum(1).max().item())
+            self._capacity = min(
+                xyz_mm.shape[1], max(1, int(_math.ceil(self._headroom * count)))
+            )
+        nearest, index = _torch.topk(
+            distance, self._capacity, dim=1, largest=False, sorted=False
+        )
+        if self._capacity < xyz_mm.shape[1]:
+            self.overflow |= (nearest.max() < self._cutoff).detach()
+        xyz_near = _torch.gather(xyz_mm, 1, index.unsqueeze(-1).expand(-1, -1, 3))
+        charges_near = _torch.gather(charges_mm, 1, index)
+
+        # Pairs, r = R_m - R_i: (N_BATCH, N_QM_ATOMS, N_NEAR, 3).
+        rr = xyz_near.unsqueeze(1) - xyz_qm.unsqueeze(2)
+        r2 = (rr * rr).sum(-1)
+        pair = mask.unsqueeze(-1) & (r2 > 0.0) & (r2 < self._cutoff**2)
+        r = _torch.where(pair, r2, _torch.ones_like(r2)).sqrt()
+        q = charges_near.unsqueeze(1) * pair.to(r.dtype)
+
+        # erfc kernels, B_0, B_1 and B_2.
+        beta = self._beta
+        x = beta * r
+        g = _torch.exp(-x * x) / (beta * _math.sqrt(_math.pi))
+        r_inv2 = 1.0 / (r * r)
+        b0 = _torch.erfc(x) / r
+        b1 = (b0 + 2.0 * beta**2 * g) * r_inv2
+
+        # Slater valence densities, T0 - 1/r, and field damping,
+        # (f1 - 1) r / r^3, with y = r / 2s.
+        s = _torch.where(mask, s, _torch.ones_like(s)).unsqueeze(-1)
+        y = 0.5 * r / s
+        exp_y = _torch.exp(-y)
+        slater = -(1.0 + y) * exp_y * exp_y / r
+        damping = -(1.0 + y * (1.0 + 0.5 * y)) * exp_y * r_inv2 / r
+
+        # Smeared multipoles, with u = r / s = 2y: (lambda_3 - 1) / r^3 and
+        # 3 (lambda_5 - 1) / r^5.
+        u = 2.0 * y
+        exp_u = exp_y * exp_y
+        p3 = 1.0 + u * (1.0 + 0.5 * u)
+        smearing3 = -p3 * exp_u * r_inv2 / r
+
+        # phi and the valence correction; grad(phi), minus the damping
+        # correction to the field, and the smearing correction to grad(phi).
+        scalars = (q.unsqueeze(-1) * _torch.stack([b0, slater], -1)).sum(2)
+        radial = [b1, -damping]
+        if smeared_multipoles:
+            radial.append(smearing3)
+        vectors = (q.unsqueeze(-1) * _torch.stack(radial, -1)).unsqueeze(-1)
+        vectors = (vectors * rr.unsqueeze(-2)).sum(2)
+        result = {
+            "phi": scalars[..., 0],
+            "phi_val": scalars[..., 1],
+            "grad": vectors[..., 0, :],
+            "field_damping": vectors[..., 1, :],
+            "hessian": _torch.zeros(0, dtype=r.dtype, device=r.device),
+        }
+        if smeared_multipoles:
+            result["grad_smearing"] = vectors[..., 2, :]
+        if need_hessian:
+            eye = _torch.eye(3, dtype=r.dtype, device=r.device)
+            b2 = (3.0 * b1 + 4.0 * beta**4 * g) * r_inv2
+            result["hessian"] = self._hessian(q, rr, b2, b1, eye)
+            if smeared_multipoles:
+                p5 = p3 + u * u * u / 6.0
+                smearing5 = -3.0 * p5 * exp_u * r_inv2 * r_inv2 / r
+                result["hessian_smearing"] = self._hessian(
+                    q, rr, smearing5, smearing3, eye
+                )
+        return result
+
+    @staticmethod
+    def _hessian(q: Tensor, rr: Tensor, f2: Tensor, f1: Tensor, eye: Tensor) -> Tensor:
+        """
+        sum_m q_m (f2 r r - f1 1), for a radial kernel with derivatives
+        grad grad = f2 r r - f1 1, over the MM atoms.
+        """
+        qf2r = (q * f2).unsqueeze(-1) * rr
+        hessian = (qf2r.unsqueeze(-1) * rr.unsqueeze(-2)).sum(2)
+        return hessian - (q * f1).sum(-1)[..., None, None] * eye
+
+    def _set_grid(self, cell: Tensor):
+        """Set the grid from the first cell, and the B-spline moduli |b(k)|^2."""
+        lengths = (cell.detach() ** 2).sum(-1).sqrt().max(0).values
+        grid: List[int] = []
+        for a in range(3):
+            n = int(_math.ceil(float(lengths[a].item()) / self._spacing))
+            grid.append(_fft_size(max(n, 2 * self._order)))
+        self._grid = grid
+        self._grid_size = _torch.tensor(grid, dtype=_torch.long, device=cell.device)
+
+        # |b(m)|^-2 = |sum_{k=0}^{p-2} M_p(k + 1) exp(2 pi i m k / K)|^2
+        device = cell.device
+        dtype = _torch.float64
+        values = self._coefficients[0, 1:, 0].to(device)  # M_p(k + 1)
+        k = _torch.arange(values.shape[0], dtype=dtype, device=device)
+        moduli: List[Tensor] = []
+        for size in grid:
+            m = _torch.arange(size, dtype=dtype, device=device)
+            angle = (2.0 * _math.pi / size) * m.unsqueeze(1) * k
+            modulus = (values * _torch.cos(angle)).sum(1) ** 2 + (
+                values * _torch.sin(angle)
+            ).sum(1) ** 2
+            # Odd orders vanish at K / 2: use the neighbours.
+            modulus = _torch.where(
+                modulus < 1e-7, 0.5 * (modulus.roll(1) + modulus.roll(-1)), modulus
+            )
+            moduli.append(modulus)
+
+        # Integer wave vectors m on the rfft grid (the last axis halved).
+        K0, K1, K2 = grid[0], grid[1], grid[2]
+        m0 = _torch.fft.fftfreq(K0, 1.0 / K0, dtype=dtype, device=device)
+        m1 = _torch.fft.fftfreq(K1, 1.0 / K1, dtype=dtype, device=device)
+        m2 = _torch.arange(K2 // 2 + 1, dtype=dtype, device=device)
+        b2 = (
+            moduli[0][:, None, None]
+            * moduli[1][None, :, None]
+            * moduli[2][None, None, : K2 // 2 + 1]
+        )
+        inverse = 1.0 / b2
+        inverse[0, 0, 0] = 0.0  # tin-foil: no k = 0 term
+        self._m0 = m0.view(1, -1, 1, 1).to(cell.dtype)
+        self._m1 = m1.view(1, 1, -1, 1).to(cell.dtype)
+        self._m2 = m2.view(1, 1, 1, -1).to(cell.dtype)
+        self._inverse_moduli = inverse.to(cell.dtype)
+
+    def _kernel(self, inv_cell: Tensor, volume: Tensor) -> Tensor:
+        r"""
+        :math:`4\pi e^{-k^2/4\beta^2} / (V k^2 |b(k)|^2)` on the rfft grid,
+        with :math:`k = 2\pi\, C^{-1} m` for the integer vectors m, so that
+        :math:`k^2 = 4\pi^2 \sum_{ab} G_{ab} m_a m_b`,
+        :math:`G = C^{-T} C^{-1}` (C has the cell vectors as rows).
+        """
+        G = (inv_cell.unsqueeze(-1) * inv_cell.unsqueeze(-2)).sum(1)
+        G = (4.0 * _math.pi**2) * G[:, :, :, None, None, None]
+        m0, m1, m2 = self._m0, self._m1, self._m2
+        # Grouped so that only the last sum is the size of the grid.
+        k2 = ((G[:, 0, 0] * m0 + 2.0 * G[:, 0, 1] * m1) * m0 + G[:, 1, 1] * m1 * m1) + (
+            2.0 * (G[:, 0, 2] * m0 + G[:, 1, 2] * m1) + G[:, 2, 2] * m2
+        ) * m2
+        # k = 0 has no weight; adding 1 there avoids 0 / 0.
+        k2 = k2 + (self._inverse_moduli == 0.0).to(k2.dtype)
+        kernel = _torch.exp(k2 * (-0.25 / self._beta**2)) / k2 * self._inverse_moduli
+        return kernel * ((4.0 * _math.pi) / volume)[:, None, None, None]
+
+    def _stencil(
+        self, xyz: Tensor, inv_cell: Tensor, n_derivatives: int
+    ) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
+        r"""
+        The p^3 grid points around each position, as flat indices
+        (N_BATCH, N, p, p, p), and the B-spline factors of their weights
+        along each axis, (N_BATCH, N, n_derivatives, p): the weight of
+        stencil component c is :math:`M_p^{(d_x)}(u_x - g_x)
+        M_p^{(d_y)}(u_y - g_y) M_p^{(d_z)}(u_z - g_z)`, with the derivative
+        orders d of the first 'n_derivatives' components (1, 4 or 10) of
+        phi, d_x, d_y, d_z, d_xx, d_yy, d_zz, d_xy, d_xz, d_yz.
+        """
+        K0, K1, K2 = self._grid[0], self._grid[1], self._grid[2]
+        p = self._order
+        frac = _apply_cell(xyz, inv_cell)
+        u = (frac - _torch.floor(frac)) * self._grid_size.to(xyz.dtype)
+        u0 = _torch.floor(u)
+        w = u - u0
+
+        # Grid points u0 - k, k = 0, ..., p - 1, with weights M_p(w + k).
+        k = _torch.arange(p, device=xyz.device)
+        index = (u0.long().unsqueeze(-1) - k) % self._grid_size.unsqueeze(-1)
+        batch = _torch.arange(xyz.shape[0], device=xyz.device) * (K0 * K1 * K2)
+        flat = (
+            (index[..., 0, :] * (K1 * K2) + batch.view(-1, 1, 1))[..., :, None, None]
+            + (index[..., 1, :] * K2)[..., None, :, None]
+            + index[..., 2, None, None, :]
+        )
+
+        # M_p(w + k) and its derivatives from the polynomial pieces:
+        # (N_BATCH, N, axis, derivative order, k).
+        n_orders = 1 if n_derivatives == 1 else (2 if n_derivatives == 4 else 3)
+        powers = _torch.cat(
+            [
+                _torch.ones_like(w).unsqueeze(-1),
+                w.unsqueeze(-1) ** _torch.arange(1, p, dtype=w.dtype, device=w.device),
+            ],
+            -1,
+        )
+        C = self._coefficients[:n_orders].to(w.dtype)
+        M = (powers[..., None, None, :] * C).sum(-1)
+        orders = self._derivatives[:, :n_derivatives]
+        X = M[:, :, 0].index_select(2, orders[0])
+        Y = M[:, :, 1].index_select(2, orders[1])
+        Z = M[:, :, 2].index_select(2, orders[2])
+        return flat, X, Y, Z
+
+    def _far(
+        self,
+        xyz_qm: Tensor,
+        xyz_mm: Tensor,
+        charges_mm: Tensor,
+        inv_cell: Tensor,
+        volume: Tensor,
+        need_hessian: bool,
+        qm_charges: Optional[Tensor],
+        qm_dipoles: Optional[Tensor],
+        qm_quadrupoles: Optional[Tensor],
+    ) -> Dict[str, Tensor]:
+        """
+        Far part: the MM charges (and the QM multipoles, for their images)
+        spread on the grid, convolved by FFT, and interpolated at the QM
+        atoms with first and second derivatives.
+        """
+        n_batch = xyz_qm.shape[0]
+        K0, K1, K2 = self._grid[0], self._grid[1], self._grid[2]
+        size = n_batch * K0 * K1 * K2
+        dtype, device = xyz_qm.dtype, xyz_qm.device
+        images = qm_charges is not None
+        n_channels = 2 if images else 1
+        n_derivatives = 10 if need_hessian else 4
+
+        # du_a / dR_c = K_a inv_cell[c, a]
+        J = inv_cell * self._grid_size.to(dtype)
+        index_qm, X, Y, Z = self._stencil(xyz_qm, inv_cell, n_derivatives)
+        weights_qm = (
+            X[..., :, None, None] * Y[..., None, :, None] * Z[..., None, None, :]
+        )
+
+        # Spread the MM charges, Q(g) = sum_m q_m M_p(u_m - g), with the
+        # charges in the x factor.
+        index_mm, X, Y, Z = self._stencil(xyz_mm, inv_cell, 1)
+        qX = charges_mm.unsqueeze(-1) * X[:, :, 0]
+        values = (qX[..., :, None] * Y[:, :, 0, None, :])[..., None] * Z[
+            :, :, 0, None, None, :
+        ]
+        Q = _torch.zeros(n_channels * size, dtype=dtype, device=device)
+        Q = Q.index_add(0, index_mm.flatten(), values.flatten())
+
+        if images:
+            assert qm_charges is not None
+            # A dipole spreads as mu . grad_R M, a quadrupole as
+            # 1/2 Theta : grad_R grad_R M: in grid coordinates, with
+            # mu' = J^T mu and Theta' = J^T Theta J, the coefficients of the
+            # stencil components.
+            coefficients = [qm_charges.unsqueeze(-1)]
+            if qm_dipoles is not None:
+                coefficients.append(_apply_cell(qm_dipoles, J))
+            else:
+                coefficients.append(_torch.zeros_like(xyz_qm))
+            if need_hessian:
+                if qm_quadrupoles is not None:
+                    # (J^T Theta)_ad, then (J^T Theta J)_ae
+                    T = (J[:, None, :, :, None] * qm_quadrupoles.unsqueeze(-2)).sum(2)
+                    T = (T.unsqueeze(-1) * J[:, None, None, :, :]).sum(-2)
+                    T = T.flatten(-2).index_select(-1, self._quadrupole_components)
+                    coefficients.append(T * self._quadrupole_factors.to(dtype))
+                else:
+                    coefficients.append(_torch.zeros_like(xyz_qm).repeat(1, 1, 2))
+            c = _torch.cat(coefficients, -1)
+            values = (c[..., None, None, None] * weights_qm).sum(2)
+            Q = Q.index_add(0, index_qm.flatten() + size, values.flatten())
+
+        # Convolve all the grids at once: (channel, N_BATCH, K0, K1, K2).
+        Q = Q.view(n_channels, n_batch, K0, K1, K2)
+        potential = _torch.fft.irfftn(
+            _torch.fft.rfftn(Q, dim=(2, 3, 4)) * self._kernel(inv_cell, volume),
+            s=[K0, K1, K2],
+            dim=(2, 3, 4),
+            norm="forward",
+        )
+
+        # Interpolate: (channel, N_BATCH, N_QM_ATOMS, component).
+        values = potential.reshape(n_channels, -1)[:, index_qm]
+        values = (values.unsqueeze(3) * weights_qm).sum((-3, -2, -1))
+        phi, grad, hessian = self._to_cartesian(values, J, need_hessian)
+        result: Dict[str, Tensor] = {"phi": phi[0], "grad": grad[0], "hessian": hessian}
+        if need_hessian:
+            result["hessian"] = hessian[0]
+        if images:
+            result["phi_img"] = phi[1]
+            result["grad_img"] = grad[1]
+            result["hessian_img"] = hessian[1] if need_hessian else hessian
+        return result
+
+    def _to_cartesian(
+        self, values: Tensor, J: Tensor, need_hessian: bool
+    ) -> Tuple[Tensor, Tensor, Tensor]:
+        """
+        Potential, gradient and Hessian from the stencil components in grid
+        coordinates, (..., N_BATCH, N, component): grad = J du and
+        Hessian = J duu J^T.
+        """
+        phi = values[..., 0]
+        grad = (J.unsqueeze(-3) * values[..., None, 1:4]).sum(-1)
+        if not need_hessian:
+            return phi, grad, _torch.zeros(0, dtype=values.dtype, device=values.device)
+        duu = values.index_select(-1, self._hessian_components)
+        duu = duu.unflatten(-1, (3, 3))
+        Jduu = (J[:, None, :, :, None] * duu.unsqueeze(-3)).sum(-2)
+        hessian = (Jduu.unsqueeze(-2) * J[:, None, None, :, :]).sum(-1)
+        return phi, grad, hessian
+
+    def _central_copy(
+        self,
+        xyz: Tensor,
+        q: Tensor,
+        mu: Optional[Tensor],
+        theta: Optional[Tensor],
+    ) -> Tensor:
+        r"""
+        Far-part (erf) fields at the QM atoms of the QM multipoles of the
+        central copy, each atom with itself included: what the mesh includes
+        but the images exclude. Returns (N_BATCH, N_QM_ATOMS, 13): phi, its
+        gradient and its Hessian (flattened).
+
+        With :math:`\mathbf x = R_i - R_j` and the moments of source j,
+        :math:`(q, -\mu, \tfrac12\Theta)`, field component o at i is
+        :math:`\sum_{js} T^{(o + s)}(\mathbf x)\, m_{js}` (derivatives with
+        respect to the source position are minus those with respect to x).
+        In double precision, as the far kernels nearly cancel
+        :math:`1/r^{2n+1}` at short range.
+        """
+        dtype = xyz.dtype
+        xyz = xyz.double()
+        x = xyz.unsqueeze(2) - xyz.unsqueeze(1)
+        B = self._erf_kernels((x * x).sum(-1))
+
+        # T^(0..4) from the features B_k x^a y^b z^c.
+        powers = _torch.cat(
+            [
+                _torch.ones_like(x).unsqueeze(-1),
+                x.unsqueeze(-1) ** _torch.arange(1, 5, dtype=x.dtype, device=x.device),
+            ],
+            -1,
+        )
+        monomials = (
+            powers[..., 0, :].index_select(-1, self._monomials[0])
+            * powers[..., 1, :].index_select(-1, self._monomials[1])
+            * powers[..., 2, :].index_select(-1, self._monomials[2])
+        )
+        features = (B.unsqueeze(-1) * monomials.unsqueeze(-2)).flatten(-2)
+        T = _torch.matmul(features, self._linear_map)
+
+        moments = [q.double().unsqueeze(-1)]
+        moments.append(_torch.zeros_like(xyz) if mu is None else -mu.double())
+        moments.append(
+            _torch.zeros_like(xyz).repeat(1, 1, 3)
+            if theta is None
+            else 0.5 * theta.double().flatten(-2)
+        )
+        m = _torch.cat(moments, -1)  # (N_BATCH, N, 13)
+
+        n = xyz.shape[1]
+        T = T.index_select(-1, self._field_source).view(-1, n, n, 13, 13)
+        fields = (T * m[:, None, :, None, :]).sum((2, 4))
+        return fields.to(dtype)
+
+    def _erf_kernels(self, r2: Tensor) -> Tensor:
+        r"""
+        :math:`B_0, \ldots, B_4` of :math:`\operatorname{erf}(\beta r)/r`,
+        stacked along a new last axis, with x = beta r,
+
+        .. math::
+            B_n = \frac{(2n-1)!!}{r^{2n+1}} \Big[\operatorname{erf}(x)
+                  - \frac{e^{-x^2}}{\sqrt\pi} \sum_{m=1}^n
+                    \frac{2^m x^{2m-1}}{(2m-1)!!}\Big],
+
+        and below x = 1, where the bracket cancels, from the series.
+        """
+        x2 = self._beta**2 * r2
+        small = x2 < 1.0
+
+        # Series, sum_k C_kn x^2k.
+        x2_small = _torch.where(small, x2, _torch.zeros_like(x2)).unsqueeze(-1)
+        powers = _torch.cat(
+            [_torch.ones_like(x2_small), x2_small ** self._series_powers.to(x2.dtype)],
+            -1,
+        )
+        series = (powers.unsqueeze(-1) * self._series.to(x2.dtype)).sum(-2)
+
+        # Closed form.
+        r2 = _torch.where(small, _torch.ones_like(r2), r2).unsqueeze(-1)
+        r = r2.sqrt()
+        x = self._beta * r
+        terms = x ** self._odd_powers.to(x.dtype) * self._erf_terms.to(x.dtype)
+        bracket = _torch.erf(x) - _torch.exp(-x * x) * _torch.cat(
+            [_torch.zeros_like(x), terms.cumsum(-1)], -1
+        )
+        r_powers = r * r2 ** self._even_powers.to(x.dtype)
+        direct = self._double_factorials.to(x.dtype) * bracket / r_powers
+
+        return _torch.where(small.unsqueeze(-1), series, direct)

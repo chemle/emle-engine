@@ -224,6 +224,12 @@ class MACEEMLE(_torch.nn.Module):
         dense_graph=False,
         dense_aev=False,
         use_fused_ops=False,
+        electrostatics="cutoff",
+        pme_cutoff=12.0,
+        pme_spacing=None,
+        pme_order=None,
+        pme_tolerance=2e-5,
+        qm_images=False,
         device=None,
         dtype=None,
     ):
@@ -303,6 +309,28 @@ class MACEEMLE(_torch.nn.Module):
             Whether to use the fused C++/CUDA operators (see emle._ops) for the
             EMLE model. See :class:`emle.models.EMLE` for the requirements.
 
+        electrostatics: str
+            How the QM/MM electrostatics are summed: "cutoff" (the default) or
+            "pme", over all periodic images of the MM charges. See
+            :class:`emle.models.EMLE`.
+
+        pme_cutoff: float
+            Real-space cutoff in Angstrom for "pme".
+
+        pme_spacing: float
+            Grid spacing in Angstrom for "pme". If None, it is set from
+            'pme_tolerance'.
+
+        pme_order: int
+            B-spline order for "pme". If None, 4 (see emle.models.EMLE).
+
+        pme_tolerance: float
+            Ewald error tolerance for "pme".
+
+        qm_images: bool
+            With "pme", whether the QM multipoles also interact with the
+            periodic images of the QM region.
+
         device: torch.device
             The device on which to run the model.
 
@@ -348,6 +376,12 @@ class MACEEMLE(_torch.nn.Module):
             switch_width=switch_width,
             dense_aev=dense_aev,
             use_fused_ops=use_fused_ops,
+            electrostatics=electrostatics,
+            pme_cutoff=pme_cutoff,
+            pme_spacing=pme_spacing,
+            pme_order=pme_order,
+            pme_tolerance=pme_tolerance,
+            qm_images=qm_images,
             device=device,
             dtype=dtype,
             create_aev_calculator=True,
@@ -861,6 +895,13 @@ class MACEEMLEJoint(_torch.nn.Module):
         switch_width=0.2,
         dense_graph=False,
         use_fused_ops=False,
+        electrostatics="cutoff",
+        pme_cutoff=12.0,
+        pme_spacing=None,
+        pme_order=None,
+        pme_tolerance=2e-5,
+        qm_images=False,
+        smeared_multipoles=False,
         device=None,
         dtype=None,
         alpha_mode="fixed",
@@ -945,6 +986,34 @@ class MACEEMLEJoint(_torch.nn.Module):
             Whether to use the fused C++/CUDA operators (see emle._ops) for the
             EMLE model. See :class:`emle.models.EMLE` for the requirements.
 
+        electrostatics: str
+            How the QM/MM electrostatics are summed: "cutoff" (the default) or
+            "pme", over all periodic images of the MM charges. See
+            :class:`emle.models.EMLE`.
+
+        pme_cutoff: float
+            Real-space cutoff in Angstrom for "pme".
+
+        pme_spacing: float
+            Grid spacing in Angstrom for "pme". If None, it is set from
+            'pme_tolerance'.
+
+        pme_order: int
+            B-spline order for "pme". Forces on static quadrupoles need 5 or
+            more. If None, 5 with static quadrupoles and 4 without.
+
+        pme_tolerance: float
+            Ewald error tolerance for "pme".
+
+        qm_images: bool
+            With "pme", whether the QM multipoles also interact with the
+            periodic images of the QM region.
+
+        smeared_multipoles: bool
+            Whether the static dipoles and quadrupoles are smeared over the
+            Slater valence densities, rather than point multipoles. See
+            emle.models.EMLE.
+
         device: torch.device
             The device on which to run the model.
 
@@ -978,22 +1047,6 @@ class MACEEMLEJoint(_torch.nn.Module):
         if not isinstance(dense_graph, bool):
             raise TypeError("'dense_graph' must be of type 'bool'")
         self._dense_graph = dense_graph
-
-        # Create an instance of the EMLE model.
-        # a_Thole, k_Z and k_alpha come from the MACE model, so EMLE is fixed.
-        self._emle = _EMLE(
-            model=emle_model,
-            method=emle_method,
-            alpha_mode="fixed",
-            mm_charges=mm_charges,
-            qm_charge=qm_charge,
-            cutoff=cutoff,
-            switch_width=switch_width,
-            use_fused_ops=use_fused_ops,
-            device=device,
-            dtype=dtype,
-            create_aev_calculator=True,
-        )
 
         if not isinstance(mace_model, (list, tuple)):
             mace_model = (
@@ -1136,6 +1189,35 @@ class MACEEMLEJoint(_torch.nn.Module):
                 "alpha_mode='flexible' requires a MACE model trained with the "
                 "k_alpha head (emle-mace-train --use_flexible_alpha)."
             )
+
+        # The static multipoles are known only now, so EMLE is created last.
+        # Forces on static quadrupoles need continuous third derivatives of
+        # the PME B-splines.
+        if pme_order is None:
+            pme_order = 5 if self.max_static_L >= 2 else 4
+
+        # Create an instance of the EMLE model.
+        # a_Thole, k_Z and k_alpha come from the MACE model, so EMLE is fixed.
+        self._emle = _EMLE(
+            model=emle_model,
+            method=emle_method,
+            alpha_mode="fixed",
+            mm_charges=mm_charges,
+            qm_charge=qm_charge,
+            cutoff=cutoff,
+            switch_width=switch_width,
+            use_fused_ops=use_fused_ops,
+            electrostatics=electrostatics,
+            pme_cutoff=pme_cutoff,
+            pme_spacing=pme_spacing,
+            pme_order=pme_order,
+            pme_tolerance=pme_tolerance,
+            qm_images=qm_images,
+            smeared_multipoles=smeared_multipoles,
+            device=device,
+            dtype=dtype,
+            create_aev_calculator=True,
+        )
 
     @staticmethod
     def _load_mace_model(mace_model: str, device: _torch.device):
