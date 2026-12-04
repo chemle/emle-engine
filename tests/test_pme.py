@@ -94,6 +94,68 @@ def test_pme_fields():
         assert (value - ref).abs().max() < 2e-6 * ref.abs().max()
 
 
+def test_pme_openmm():
+    """
+    The QM/MM energy of point charges, and the forces on the QM atoms, match
+    the PME of OpenMM. With OpenMM, the QM/MM energy is that of all the
+    charges minus those of the QM and MM charges alone, which removes the
+    QM-QM and MM-MM terms.
+    """
+    openmm = pytest.importorskip("openmm")
+
+    BOHR_TO_NM = 0.052917721090380
+    HARTREE_TO_KJ_MOL = 2625.4996394799
+
+    L, xyz_qm, xyz_mm, q_mm = _random_box()
+    q_qm = torch.randn(xyz_qm.shape[0], dtype=xyz_qm.dtype) + 0.1
+    n_qm = len(q_qm)
+
+    system = openmm.System()
+    system.setDefaultPeriodicBoxVectors(
+        *[openmm.Vec3(*row) for row in (torch.diag(L) * BOHR_TO_NM).tolist()]
+    )
+    force = openmm.NonbondedForce()
+    force.setNonbondedMethod(openmm.NonbondedForce.PME)
+    force.setCutoffDistance(9.0 * BOHR_TO_NM)
+    force.setEwaldErrorTolerance(1e-6)
+    for q in torch.cat([q_qm, q_mm]).tolist():
+        system.addParticle(1.0)
+        force.addParticle(q, 1.0, 0.0)
+    system.addForce(force)
+    context = openmm.Context(
+        system,
+        openmm.VerletIntegrator(1.0),
+        openmm.Platform.getPlatformByName("Reference"),
+    )
+    context.setPositions((torch.cat([xyz_qm, xyz_mm]) * BOHR_TO_NM).tolist())
+
+    def energy_and_qm_forces(charges):
+        """Energy in Hartree and forces on the QM atoms in Hartree / bohr."""
+        for i, q in enumerate(charges.tolist()):
+            force.setParticleParameters(i, q, 1.0, 0.0)
+        force.updateParametersInContext(context)
+        state = context.getState(getEnergy=True, getForces=True)
+        energy = state.getPotentialEnergy()._value / HARTREE_TO_KJ_MOL
+        forces = torch.tensor(state.getForces(asNumpy=True)._value[:n_qm])
+        return energy, forces * BOHR_TO_NM / HARTREE_TO_KJ_MOL
+
+    zero_qm, zero_mm = torch.zeros_like(q_qm), torch.zeros_like(q_mm)
+    E_all, F_all = energy_and_qm_forces(torch.cat([q_qm, q_mm]))
+    E_qm, F_qm = energy_and_qm_forces(torch.cat([q_qm, zero_mm]))
+    E_mm, _ = energy_and_qm_forces(torch.cat([zero_qm, q_mm]))
+    E_ref = E_all - E_qm - E_mm
+    F_ref = F_all - F_qm
+
+    mesh = PMEElectrostatics(cutoff=9.0, order=6, tolerance=1e-6).double()
+    out = _fields(mesh, xyz_qm, xyz_mm, q_mm, L)
+    background = q_qm.sum() * q_mm.sum() * out["background"][0]
+    E = (q_qm * out["phi"][0]).sum() - background
+    F = -q_qm[:, None] * out["grad"][0]
+
+    assert abs(E - E_ref) < 1e-7 * abs(E_ref)
+    assert (F - F_ref).abs().max() < 1e-5 * F_ref.abs().max()
+
+
 def test_pme_qm_images_charges():
     """Fields of the periodic images of QM charges match an explicit Ewald
     sum without the central copy."""
