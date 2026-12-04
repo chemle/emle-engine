@@ -87,6 +87,16 @@ created with a cutoff:
     )
     energy = model(atomic_numbers, charges_mm, xyz_qm, xyz_mm)
 
+The embedding energy is truncated at the cutoff, so it changes abruptly, or
+over the short switching region, when net charge enters or leaves it. This
+gives artefacts in the energy and forces for a charged QM region, and for
+charged MM molecules crossing the cutoff. `Sire <https://sire.openbiosim.org>`__
+avoids this with a subtractive embedding. The MM force field computes the
+electrostatics between the MM charges of the QM atoms and all MM atoms, and
+Sire adds the embedding energy minus the Coulomb energy between the MM
+charges of the QM atoms and the switched MM charges. Only the short-range
+interactions are replaced, so the net charges cancel.
+
 
 CUDA graphs
 -----------

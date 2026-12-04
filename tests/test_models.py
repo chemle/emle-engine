@@ -1358,6 +1358,9 @@ def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
     Check that the pre-processing performed by EMLE.forward when
     'preprocess=True' (make whole, minimum image, hard cutoff) reproduces
     the electrostatic embedding energy computed by a real Sire QM/MM engine.
+    Sire's embedding is subtractive, so its energy is the EMLE energy minus
+    the Coulomb energy between the QM atoms' MM charges and the pre-processed
+    MM charges, which is bare Coulomb with PME.
     """
     import ase
     import openmm
@@ -1419,6 +1422,11 @@ def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
         device=device,
     )
     xyz_qm = torch.tensor(sr.io.get_coords_array(mols[0]), dtype=dtype, device=device)
+    charges_qm = torch.tensor(
+        [atom.property("charge").value() for atom in mols[0].atoms()],
+        dtype=dtype,
+        device=device,
+    )
 
     mm_atoms_all = mols["water"].atoms()
 
@@ -1444,19 +1452,35 @@ def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
     # Make sure the model can be converted to TorchScript.
     model = torch.jit.script(model)
 
-    energy_test = model(
-        atomic_numbers,
-        charges_mm_all,
-        xyz_qm,
-        xyz_mm_all,
-        cell,
-        0,
-        None,
-        True,
-        use_switching_function,
-    )
+    def energy(xyz_qm, xyz_mm):
+        energy_emle = model(
+            atomic_numbers,
+            charges_mm_all,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            0,
+            None,
+            True,
+            use_switching_function,
+        )
+        xyz_qm, xyz_mm, charges_mm = preprocess(
+            atomic_numbers,
+            charges_mm_all,
+            xyz_qm,
+            xyz_mm,
+            cell,
+            cutoff,
+            switch_width,
+            use_switching_function,
+        )
+        r = torch.cdist(xyz_qm, xyz_mm) / ase.units.Bohr
+        energy_coulomb = (charges_qm.unsqueeze(1) * charges_mm.unsqueeze(0) / r).sum()
+        return energy_emle.sum() - energy_coulomb
 
-    assert torch.allclose(energy_ref, energy_test.sum(), atol=1e-5)
+    energy_test = energy(xyz_qm, xyz_mm_all)
+
+    assert torch.allclose(energy_ref, energy_test, atol=1e-5)
 
     # Reference forces from OpenMM (kJ/mol/nm), QM force group only.
     state = context.getState(getForces=True, groups={qm_force.getForceGroup()})
@@ -1474,18 +1498,8 @@ def test_preprocess_vs_sire(tmp_path, monkeypatch, use_switching_function):
     # Model forces via autograd.
     xyz_qm.requires_grad_(True)
     xyz_mm_all.requires_grad_(True)
-    energy_test = model(
-        atomic_numbers,
-        charges_mm_all,
-        xyz_qm,
-        xyz_mm_all,
-        cell,
-        0,
-        None,
-        True,
-        use_switching_function,
-    )
-    grad_qm, grad_mm = torch.autograd.grad(energy_test.sum(), [xyz_qm, xyz_mm_all])
+    energy_test = energy(xyz_qm, xyz_mm_all)
+    grad_qm, grad_mm = torch.autograd.grad(energy_test, [xyz_qm, xyz_mm_all])
     forces_test = -torch.cat([grad_qm, grad_mm])
 
     assert torch.allclose(forces_ref, forces_test, atol=1e-6)
@@ -1885,7 +1899,11 @@ def test_mace_cuda_graph(
         use_fused_ops=use_fused_ops,
     )
     if script:
-        model = torch.jit.script(model)
+        # Save and load, as OpenMM-Torch does.
+        buffer = io.BytesIO()
+        torch.jit.save(torch.jit.script(model), buffer)
+        buffer.seek(0)
+        model = torch.jit.load(buffer)
 
     x = xyz_qm.detach().clone().to(device).requires_grad_(True)
     y = xyz_mm.detach().clone().to(device).requires_grad_(True)
