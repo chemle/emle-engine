@@ -1,10 +1,14 @@
 Changelog
 =========
 
-[2.3.0](https://github.com/chemle/emle-engine/compare/v2.2.0...v2.3.0) - XXXX
+[2.3.0](https://github.com/chemle/emle-engine/compare/v2.2.1...v2.3.0) - XXXX
 -----------------------------------------------------------------------------
 
 * Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
+
+[2.2.1](https://github.com/chemle/emle-engine/compare/v2.2.0...v2.2.1) - Dec 2026
+-----------------------------------------------------------------------------
+
 * Removed the `mm_groups` argument of `emle.models.preprocess` and the models' `forward`. Sire now uses a subtractive embedding, so the cutoff and switching function are again applied per atom [#130](https://github.com/chemle/emle-engine/pull/130).
 * Fixed a scripted `MACEEMLEJoint` failing to load after being saved, e.g. when used through OpenMM-Torch [#131](https://github.com/chemle/emle-engine/pull/131).
 
