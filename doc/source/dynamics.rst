@@ -397,6 +397,13 @@ To use, first create and activate the pixi ``sire`` environment, which adds
 For full instructions on how to use the ``emle-sire`` interface, see the tutorial
 documentation `here <https://sire.openbiosim.org/tutorial/part08/02_emle.html>`__.
 
+Sire's embedding is subtractive (see :ref:`ref-models-guide`), so the net
+charge of the QM region must cancel between the embedding energy and the
+Coulomb energy that Sire subtracts. The ``qm_charge`` of the ``EMLECalculator``
+or model must therefore equal the total MM charge of the QM atoms, rounded to
+the nearest integer. Sire gives a warning if they differ. With
+``gpu_resident=True``, Sire passes this charge to the model itself.
+
 When performing end-state correction simulations using the ``emle-sire`` interface
 there is no need to specify the ``lambda_interpolate`` keyword when creating an
 ``EMLECalculator`` instance. Instead, interpolation can be enabled when creating a
