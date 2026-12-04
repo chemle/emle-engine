@@ -1885,7 +1885,11 @@ def test_mace_cuda_graph(
         use_fused_ops=use_fused_ops,
     )
     if script:
-        model = torch.jit.script(model)
+        # Save and load, as OpenMM-Torch does.
+        buffer = io.BytesIO()
+        torch.jit.save(torch.jit.script(model), buffer)
+        buffer.seek(0)
+        model = torch.jit.load(buffer)
 
     x = xyz_qm.detach().clone().to(device).requires_grad_(True)
     y = xyz_mm.detach().clone().to(device).requires_grad_(True)
