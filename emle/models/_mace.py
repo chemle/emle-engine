@@ -227,7 +227,7 @@ class MACEEMLE(_torch.nn.Module):
         electrostatics="cutoff",
         pme_cutoff=12.0,
         pme_spacing=None,
-        pme_order=4,
+        pme_order=None,
         pme_tolerance=2e-5,
         qm_images=False,
         device=None,
@@ -322,7 +322,7 @@ class MACEEMLE(_torch.nn.Module):
             'pme_tolerance'.
 
         pme_order: int
-            B-spline order for "pme", 5 or more with static quadrupoles.
+            B-spline order for "pme". If None, 4 (see emle.models.EMLE).
 
         pme_tolerance: float
             Ewald error tolerance for "pme".
@@ -1195,8 +1195,6 @@ class MACEEMLEJoint(_torch.nn.Module):
         # the PME B-splines.
         if pme_order is None:
             pme_order = 5 if self.max_static_L >= 2 else 4
-        elif electrostatics == "pme" and self.max_static_L >= 2 and pme_order < 5:
-            raise ValueError("'pme_order' must be at least 5 with static quadrupoles")
 
         # Create an instance of the EMLE model.
         # a_Thole, k_Z and k_alpha come from the MACE model, so EMLE is fixed.

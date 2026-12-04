@@ -124,8 +124,10 @@ are summed in real space, so a long cutoff is cheap, and it sets the
 splitting of the Ewald sum with ``pme_tolerance``. It must be shorter than
 half the cell width minus the size of the QM region, and the model warns
 if it is not. ``pme_order`` is the order of the B-splines, which must be 5 or
-more with static quadrupoles (``MACEEMLEJoint`` uses 5 by default when it
-predicts them), and ``pme_spacing`` the grid spacing, set from ``pme_tolerance`` by default.
+more with static quadrupoles. By default it is 4, and 5 for
+``MACEEMLEJoint`` when it predicts quadrupoles. The model warns if
+quadrupoles reach the PME sum with a lower order. ``pme_spacing`` is the
+grid spacing, set from ``pme_tolerance`` by default.
 With the defaults, the relative errors in the forces are about 1e-4.
 
 With ``qm_images=True``, the QM charges and static multipoles also interact

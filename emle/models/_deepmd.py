@@ -51,7 +51,7 @@ class DeePMDEMLE(_torch.nn.Module):
         electrostatics="cutoff",
         pme_cutoff=12.0,
         pme_spacing=None,
-        pme_order=4,
+        pme_order=None,
         pme_tolerance=2e-5,
         qm_images=False,
         device=None,
@@ -116,7 +116,7 @@ class DeePMDEMLE(_torch.nn.Module):
             'pme_tolerance'.
 
         pme_order: int
-            B-spline order for "pme", 5 or more with static quadrupoles.
+            B-spline order for "pme". If None, 4 (see emle.models.EMLE).
 
         pme_tolerance: float
             Ewald error tolerance for "pme".

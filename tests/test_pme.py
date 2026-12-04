@@ -540,6 +540,27 @@ def test_pme_overflow():
     assert model.pme_overflow
 
 
+def test_pme_order_quadrupoles():
+    """The default order is 4, and quadrupoles with an order below 5 give a
+    warning, once."""
+    import warnings
+
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    cell = torch.eye(3, dtype=torch.float64) * 30.0
+    model = EMLE(dtype=torch.float64, electrostatics="pme", pme_cutoff=9.0)
+    assert model._pme_order == 4
+    params = _external_params(model, z, xyz_qm)
+    inputs = (z[None], q_mm[None], xyz_qm[None], xyz_mm[None])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model(*inputs, cell=cell, external_params=dict(params, theta=None))
+    with pytest.warns(UserWarning, match="pme_order"):
+        model(*inputs, cell=cell, external_params=params)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model(*inputs, cell=cell, external_params=params)
+
+
 def test_pme_small_box():
     """A cell too small for pme_cutoff and the QM region gives a warning."""
     z, q_mm, xyz_qm, xyz_mm = _inputs()

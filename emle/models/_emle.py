@@ -72,7 +72,7 @@ class EMLE(_torch.nn.Module):
         electrostatics="cutoff",
         pme_cutoff=12.0,
         pme_spacing=None,
-        pme_order=4,
+        pme_order=None,
         pme_tolerance=2e-5,
         qm_images=False,
         smeared_multipoles=False,
@@ -195,7 +195,9 @@ class EMLE(_torch.nn.Module):
             MM charges, pme_order^3 grid points each, rather than in the size
             of the grid, so a low order on a fine grid is the fastest for a
             given accuracy. Forces on static quadrupoles need continuous third
-            derivatives of the B-splines, so use 5 or more with them.
+            derivatives of the B-splines, so they need 5 or more. If None, 4.
+            Models that predict quadrupoles must pass 5: the model warns if
+            quadrupoles reach the PME sum with a lower order.
 
         pme_tolerance: float
             Ewald error tolerance for "pme", which sets the splitting
@@ -331,6 +333,8 @@ class EMLE(_torch.nn.Module):
                 not isinstance(pme_spacing, (int, float)) or pme_spacing <= 0
             ):
                 raise ValueError("'pme_spacing' must be None or a positive number")
+            if pme_order is None:
+                pme_order = 4
             if not isinstance(pme_order, int) or pme_order < 4:
                 raise ValueError("'pme_order' must be an integer of at least 4")
             if not isinstance(pme_tolerance, (int, float)) or not (
@@ -341,6 +345,7 @@ class EMLE(_torch.nn.Module):
             # The mesh works in bohr.
             ANGSTROM_TO_BOHR = 1.8897261258369282
             self._pme_cutoff = float(pme_cutoff)
+            self._pme_order = pme_order
             self._pme = PMEElectrostatics(
                 cutoff=pme_cutoff * ANGSTROM_TO_BOHR,
                 order=pme_order,
@@ -350,7 +355,9 @@ class EMLE(_torch.nn.Module):
         else:
             self._pme = None
             self._pme_cutoff = 0.0
+            self._pme_order = 0
         self._overflow_warned = False
+        self._order_warned = False
 
         if dtype is not None:
             if not isinstance(dtype, _torch.dtype):
@@ -466,12 +473,22 @@ class EMLE(_torch.nn.Module):
         return self._pme is not None and bool(self._pme.overflow)
 
     @_torch.jit.unused
-    def _check_pme_overflow(self):
+    def _check_pme(self, quadrupoles: bool):
         """
-        Warn once if the real-space PME sum has left out MM atoms. The check
-        needs a host sync, so it is skipped inside a CUDA graph.
+        Warn once if quadrupoles reach the PME sum with a B-spline order
+        below 5, and once if the real-space PME sum has left out MM atoms.
+        The second check needs a host sync, so it is skipped inside a CUDA
+        graph.
         """
-        if self._overflow_warned or self._pme is None:
+        if self._pme is None:
+            return
+        if quadrupoles and self._pme_order < 5 and not self._order_warned:
+            _warnings.warn(
+                "Forces on static quadrupoles need 'pme_order' of 5 or more "
+                f"for continuous forces, but it is {self._pme_order}"
+            )
+            self._order_warned = True
+        if self._overflow_warned:
             return
         overflow = self._pme.overflow
         if overflow.is_cuda and _torch.cuda.is_current_stream_capturing():
@@ -969,7 +986,7 @@ class EMLE(_torch.nn.Module):
                 q_core, q_val, s, mu, theta, A_thole, cell * ANGSTROM_TO_BOHR
             )
             if not _torch.jit.is_scripting():
-                self._check_pme_overflow()
+                self._check_pme(theta is not None)
             return energy
 
         if self._use_fused_ops:
