@@ -449,7 +449,6 @@ class EMLE(_torch.nn.Module):
         external_params: Optional[Dict[str, Tensor]] = None,
         preprocess: bool = False,
         use_switching_function: bool = False,
-        mm_groups: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Computes the static and induced EMLE energy components.
@@ -521,14 +520,6 @@ class EMLE(_torch.nn.Module):
             function.
             Requires 'cutoff' to have been set when the model was created.
 
-        mm_groups: Optional[torch.Tensor] (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
-            The group index of each MM atom, e.g. its residue, in the range
-            [0, N_MM_ATOMS). If given, whole groups are included or excluded
-            by the cutoff, and all of a group's charges are scaled by the
-            switching function at the distance of its centroid, so that
-            neutral groups remain neutral. Otherwise each atom uses its own
-            distance.
-
         Returns
         -------
 
@@ -560,11 +551,6 @@ class EMLE(_torch.nn.Module):
             else:
                 raise TypeError("'cell' must be of type 'torch.Tensor'")
 
-        if mm_groups is not None:
-            if mm_groups.ndim == 1:
-                mm_groups = mm_groups.unsqueeze(0)
-            mm_groups = mm_groups.to(device=self._xyz_mm.device, dtype=_torch.long)
-
         # Pre-process the coordinates and apply the switching function.
         self._xyz_qm, self._xyz_mm, self._charges_mm = _apply_cutoff(
             self._atomic_numbers,
@@ -576,7 +562,6 @@ class EMLE(_torch.nn.Module):
             self._switch_width,
             preprocess,
             use_switching_function,
-            mm_groups,
         )
         if preprocess:
             self._check_box(self._atomic_numbers, self._xyz_qm, cell)

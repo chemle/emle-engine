@@ -182,6 +182,19 @@ def _batch_charge(
         return qm_charge[i : i + 1]
 
 
+def _charge_tensor(
+    charge: Union[int, Tensor], dtype: _torch.dtype, device: _torch.device
+) -> Tensor:
+    """
+    Convert a QM charge to a tensor of shape (1,). A separate function so that
+    TorchScript refines the Union here, not in the caller: refining a Union
+    that stays live after the branch serializes to code that fails to reload.
+    """
+    if isinstance(charge, int):
+        return _torch.full((1,), charge, dtype=dtype, device=device)
+    return charge.reshape(1).to(dtype=dtype, device=device)
+
+
 class MACEEMLE(_torch.nn.Module):
     """
     Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with
@@ -591,7 +604,6 @@ class MACEEMLE(_torch.nn.Module):
         qm_charge: Union[int, Tensor] = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
-        mm_groups: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the the MACE and static and induced EMLE energy components.
@@ -632,14 +644,6 @@ class MACEEMLE(_torch.nn.Module):
             function. Requires 'cutoff' to have been set when the model was
             created.
 
-        mm_groups: Optional[torch.Tensor] (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
-            The group index of each MM atom, e.g. its residue, in the range
-            [0, N_MM_ATOMS). If given, whole groups are included or excluded
-            by the cutoff, and all of a group's charges are scaled by the
-            switching function at the distance of its centroid, so that
-            neutral groups remain neutral. Otherwise each atom uses its own
-            distance.
-
         Returns
         -------
 
@@ -661,11 +665,6 @@ class MACEEMLE(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
-        if mm_groups is not None:
-            if mm_groups.ndim == 1:
-                mm_groups = mm_groups.unsqueeze(0)
-            mm_groups = mm_groups.to(device=xyz_mm.device, dtype=_torch.long)
-
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
@@ -677,7 +676,6 @@ class MACEEMLE(_torch.nn.Module):
             self._emle._switch_width,
             preprocess,
             use_switching_function,
-            mm_groups,
         )
         if preprocess:
             self._emle._check_box(atomic_numbers, xyz_qm, cell)
@@ -1298,7 +1296,6 @@ class MACEEMLEJoint(_torch.nn.Module):
         qm_charge: Union[int, Tensor] = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
-        mm_groups: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the MACE and static and induced EMLE energy components.
@@ -1339,14 +1336,6 @@ class MACEEMLEJoint(_torch.nn.Module):
             function. Requires 'cutoff' to have been set when the model was
             created.
 
-        mm_groups: Optional[torch.Tensor] (N_MM_ATOMS,) or (BATCH, N_MM_ATOMS)
-            The group index of each MM atom, e.g. its residue, in the range
-            [0, N_MM_ATOMS). If given, whole groups are included or excluded
-            by the cutoff, and all of a group's charges are scaled by the
-            switching function at the distance of its centroid, so that
-            neutral groups remain neutral. Otherwise each atom uses its own
-            distance.
-
         Returns
         -------
 
@@ -1370,11 +1359,6 @@ class MACEEMLEJoint(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
-        if mm_groups is not None:
-            if mm_groups.ndim == 1:
-                mm_groups = mm_groups.unsqueeze(0)
-            mm_groups = mm_groups.to(device=xyz_mm.device, dtype=_torch.long)
-
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
@@ -1386,7 +1370,6 @@ class MACEEMLEJoint(_torch.nn.Module):
             self._emle._switch_width,
             preprocess,
             use_switching_function,
-            mm_groups,
         )
         if preprocess:
             self._emle._check_box(atomic_numbers, xyz_qm, cell)
@@ -1455,12 +1438,7 @@ class MACEEMLEJoint(_torch.nn.Module):
             positions = xyz_qm[i].to(self._dtype)
 
             charge_i = _batch_charge(qm_charge, i, num_batches)
-            if isinstance(charge_i, int):
-                total_charge = _torch.full(
-                    (1,), charge_i, dtype=self._dtype, device=device
-                )
-            else:
-                total_charge = charge_i.reshape(1).to(dtype=self._dtype, device=device)
+            total_charge = _charge_tensor(charge_i, self._dtype, device)
 
             # Create the input dictionary
             input_dict = {
