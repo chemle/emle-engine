@@ -21,6 +21,7 @@ from ._emle_base import EMLEBase as _EMLEBase
 from ._utils import (
     _apply_cutoff,
     _box_too_small,
+    _make_whole,
     _sanitize_alpha_mode,
     _warn_box_too_small,
 )
@@ -41,9 +42,9 @@ class EMLE(_torch.nn.Module):
     # Store the list of supported species.
     _species = [1, 6, 7, 8, 16]
 
-    # TorchScript constant, so that the fused operator branch of forward is
-    # only compiled when the operators are used.
-    __constants__ = ["_use_fused_ops"]
+    # TorchScript constants, so that the fused operator and periodic branches
+    # of forward are only compiled when they are used.
+    __constants__ = ["_use_fused_ops", "_use_pme", "_qm_images"]
 
     # The properties are only available before the model is scripted.
     __jit_unused_properties__ = ["cutoff", "switch_width"]
@@ -62,6 +63,12 @@ class EMLE(_torch.nn.Module):
         create_aev_calculator=True,
         dense_aev=False,
         use_fused_ops=False,
+        electrostatics="cutoff",
+        pme_cutoff=12.0,
+        pme_spacing=None,
+        pme_order=4,
+        pme_tolerance=2e-5,
+        qm_images=False,
     ):
         """
         Constructor.
@@ -150,6 +157,51 @@ class EMLE(_torch.nn.Module):
             compiler and, for CUDA, a CUDA toolkit (CUDA_HOME). Only first
             derivatives are supported. A scripted model that uses them can
             only be loaded in a Python process that has loaded them.
+
+        electrostatics: str
+            How the QM/MM electrostatics are summed. Options are:
+                "cutoff":
+                    The MM charges passed to forward, within 'cutoff' of the
+                    QM region if it is set (the default).
+                "pme":
+                    All periodic images of the MM charges, by particle mesh
+                    Ewald with tin-foil boundary conditions (see
+                    emle.models._pme). The static energy (including any
+                    static dipoles and quadrupoles) and the field inducing the
+                    QM dipoles include every image. forward then needs the
+                    cell and every MM atom, and 'cutoff', 'preprocess' and the
+                    switching function are not used.
+
+        pme_cutoff: float
+            Real-space cutoff in Angstrom for "pme". Only the QM/MM pairs are
+            summed in real space, so a long cutoff is cheap and allows a
+            coarse grid. It must be shorter than half the cell width minus
+            the size of the QM region (the cell width minus that size, with
+            'qm_images').
+
+        pme_spacing: float
+            Grid spacing in Angstrom for "pme". If None, it is set from
+            'pme_tolerance', as in OpenMM.
+
+        pme_order: int
+            B-spline order for "pme", at least 4. The cost is in spreading the
+            MM charges, pme_order^3 grid points each, rather than in the size
+            of the grid, so a low order on a fine grid is the fastest for a
+            given accuracy. Forces on static quadrupoles need continuous third
+            derivatives of the B-splines, so use 5 or more with them.
+
+        pme_tolerance: float
+            Ewald error tolerance for "pme", which sets the splitting
+            parameter and the default grid spacing. The default gives relative
+            errors of about 1e-4 in the QM and MM forces.
+
+        qm_images: bool
+            With "pme", whether the QM charges and static multipoles also
+            interact with the periodic images of the QM region, and polarise
+            the induced dipoles. Interactions within the central copy are
+            those of the vacuum model and are not included. The induced
+            dipoles of the images are not coupled to each other, a term of
+            second order in 1 / V.
         """
 
         # Call the base class constructor.
@@ -232,6 +284,46 @@ class EMLE(_torch.nn.Module):
                     "them on CUDA devices."
                 )
         self._use_fused_ops = use_fused_ops
+
+        if not isinstance(electrostatics, str):
+            raise TypeError("'electrostatics' must be of type 'str'")
+        electrostatics = electrostatics.lower().replace(" ", "")
+        if electrostatics not in ["cutoff", "pme"]:
+            raise ValueError("'electrostatics' must be 'cutoff' or 'pme'")
+        self._use_pme = electrostatics == "pme"
+
+        if not isinstance(qm_images, bool):
+            raise TypeError("'qm_images' must be of type 'bool'")
+        if qm_images and not self._use_pme:
+            raise ValueError("'qm_images' requires electrostatics='pme'")
+        self._qm_images = qm_images
+
+        if self._use_pme:
+            from ._pme import PMEElectrostatics
+
+            if not isinstance(pme_cutoff, (int, float)) or pme_cutoff <= 0:
+                raise ValueError("'pme_cutoff' must be a positive number")
+            if pme_spacing is not None and (
+                not isinstance(pme_spacing, (int, float)) or pme_spacing <= 0
+            ):
+                raise ValueError("'pme_spacing' must be None or a positive number")
+            if not isinstance(pme_order, int) or pme_order < 4:
+                raise ValueError("'pme_order' must be an integer of at least 4")
+            if not isinstance(pme_tolerance, (int, float)) or not (
+                0 < pme_tolerance < 0.5
+            ):
+                raise ValueError("'pme_tolerance' must be between 0 and 0.5")
+
+            # The mesh works in bohr.
+            ANGSTROM_TO_BOHR = 1.8897261258369282
+            self._pme = PMEElectrostatics(
+                cutoff=pme_cutoff * ANGSTROM_TO_BOHR,
+                order=pme_order,
+                spacing=0.0 if pme_spacing is None else pme_spacing * ANGSTROM_TO_BOHR,
+                tolerance=pme_tolerance,
+            ).to(device)
+        else:
+            self._pme = None
 
         if dtype is not None:
             if not isinstance(dtype, _torch.dtype):
@@ -389,6 +481,8 @@ class EMLE(_torch.nn.Module):
         """
         self._q_core_mm = self._q_core_mm.to(*args, **kwargs)
         self._emle_base = self._emle_base.to(*args, **kwargs)
+        if self._pme is not None:
+            self._pme = self._pme.to(self._q_core_mm.device)
 
         # Check for a device type in args and update the device attribute.
         for arg in args:
@@ -404,6 +498,8 @@ class EMLE(_torch.nn.Module):
         """
         self._q_core_mm = self._q_core_mm.cuda(**kwargs)
         self._emle_base = self._emle_base.cuda(**kwargs)
+        if self._pme is not None:
+            self._pme = self._pme.cuda(**kwargs)
 
         # Update the device attribute.
         self._device = self._q_core_mm.device
@@ -416,6 +512,8 @@ class EMLE(_torch.nn.Module):
         """
         self._q_core_mm = self._q_core_mm.cpu(**kwargs)
         self._emle_base = self._emle_base.cpu()
+        if self._pme is not None:
+            self._pme = self._pme.cpu()
 
         # Update the device attribute.
         self._device = self._q_core_mm.device
@@ -437,6 +535,150 @@ class EMLE(_torch.nn.Module):
         self._q_core_mm = self._q_core_mm.float()
         self._emle_base = self._emle_base.float()
         return self
+
+    def _pme_energy(
+        self,
+        q_core: Tensor,
+        q_val: Tensor,
+        s: Tensor,
+        mu: Optional[Tensor],
+        theta: Optional[Tensor],
+        A_thole: Tensor,
+        cell: Tensor,
+    ) -> Tensor:
+        """
+        Internal method to calculate the static and induced energies with
+        every periodic image of the MM charges, from the potential phi of the
+        MM charges, its gradient and its Hessian at the QM atoms (see
+        emle.models._pme). In atomic units,
+
+            E_static = sum_i [q_core_i phi_i + q_val_i phi_val_i
+                              + mu_i . grad(phi_i)
+                              + 1/2 theta_i : grad grad(phi_i)]
+                       - Q_QM Q_MM pi / (V beta^2)
+
+            E_ind = 1/2 sum_i mu_ind_i . grad(phi_i)
+
+        where phi_val is the potential on the Slater valence density, the
+        last term of E_static is the energy of the neutralising background,
+        and the induced dipoles mu_ind = A_thole^-1 E_damp are those of the
+        damped field of the MM charges. With 'qm_images', the QM multipoles
+        and the field of their images (phi_img) add
+
+            E_img = 1/2 sum_i [q_i phi_img_i + mu_i . grad(phi_img_i)
+                               + 1/2 theta_i : grad grad(phi_img_i)]
+                    - Q_QM^2 pi / (2 V beta^2)
+
+        to the static energy, and -grad(phi_img) to the field inducing the
+        dipoles.
+
+        Parameters
+        ----------
+
+        q_core: torch.Tensor (N_BATCH, N_QM_ATOMS)
+            QM core charges.
+
+        q_val: torch.Tensor (N_BATCH, N_QM_ATOMS)
+            QM valence charges.
+
+        s: torch.Tensor (N_BATCH, N_QM_ATOMS)
+            MBIS valence widths in bohr.
+
+        mu: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS, 3)
+            QM static atomic dipoles.
+
+        theta: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS, 3, 3)
+            QM static atomic quadrupoles (second moments, traced or
+            traceless).
+
+        A_thole: torch.Tensor (N_BATCH, MAX_QM_ATOMS * 3, MAX_QM_ATOMS * 3)
+            The A matrix for induced dipoles prediction.
+
+        cell: torch.Tensor (N_BATCH, 3, 3)
+            The cell vectors in bohr.
+
+        Returns
+        -------
+
+        result: torch.Tensor (2, N_BATCH)
+            The static and induced energy components in Hartree.
+        """
+        assert self._pme is not None
+        batch_size = q_core.shape[0]
+        mask = self._atomic_numbers > 0
+        q = q_core + q_val
+
+        # Only the traceless part of a quadrupole has a potential outside its
+        # density, as in EMLEBase.get_static_energy.
+        if theta is not None:
+            trace = theta.diagonal(dim1=-2, dim2=-1).sum(-1)
+            eye = _torch.eye(3, dtype=theta.dtype, device=theta.device)
+            theta = theta - trace[..., None, None] * eye / 3.0
+
+        ANGSTROM_TO_BOHR = 1.8897261258369282
+        fields = self._pme(
+            self._xyz_qm * ANGSTROM_TO_BOHR,
+            mask,
+            s,
+            self._xyz_mm * ANGSTROM_TO_BOHR,
+            self._charges_mm,
+            cell,
+            theta is not None,
+            q if self._qm_images else None,
+            mu,
+            theta,
+        )
+
+        Q_qm = q.sum(1)
+        background = fields["background"]
+        E_static = self._multipole_energy(
+            q, mu, theta, fields["phi"], fields["grad"], fields["hessian"]
+        )
+        E_static = E_static + (q_val * (fields["phi_val"] - fields["phi"])).sum(1)
+        E_static = E_static - Q_qm * self._charges_mm.sum(1) * background
+
+        grad = fields["grad"]
+        field = fields["field_damped"]
+        if self._qm_images:
+            E_img = self._multipole_energy(
+                q,
+                mu,
+                theta,
+                fields["phi_img"],
+                fields["grad_img"],
+                fields["hessian_img"],
+            )
+            E_static = E_static + 0.5 * E_img - 0.5 * Q_qm**2 * background
+            grad = grad + fields["grad_img"]
+            field = field - fields["grad_img"]
+
+        if self._method == "electrostatic":
+            mu_ind = self._emle_base._solve(A_thole, field.reshape(batch_size, -1))
+            E_ind = 0.5 * (mu_ind.reshape(batch_size, -1, 3) * grad).sum((1, 2))
+        else:
+            E_ind = _torch.zeros_like(E_static)
+        return _torch.stack((E_static, E_ind), dim=0)
+
+    @staticmethod
+    def _multipole_energy(
+        q: Tensor,
+        mu: Optional[Tensor],
+        theta: Optional[Tensor],
+        phi: Tensor,
+        grad: Tensor,
+        hessian: Tensor,
+    ) -> Tensor:
+        """
+        Internal method to calculate the energy of point multipoles in a
+        potential, sum_i q_i phi_i + mu_i . grad(phi_i)
+        + 1/2 theta_i : grad grad(phi_i).
+        """
+        energy = (q * phi).sum(1)
+        if mu is not None:
+            energy = energy + (mu * grad).sum((1, 2))
+        if theta is not None:
+            energy = energy + 0.5 * (theta * hessian).sum((1, 2, 3))
+        return energy
 
     def forward(
         self,
@@ -469,7 +711,8 @@ class EMLE(_torch.nn.Module):
             Positions of MM atoms in Angstrom.
 
         cell: torch.Tensor (3, 3) or (BATCH, 3, 3), optional
-            The simulation cell vectors in Angstrom.
+            The simulation cell vectors in Angstrom. Required with
+            electrostatics="pme".
 
         qm_charge: int or torch.Tensor (BATCH,)
             The charge on the QM region.
@@ -551,20 +794,27 @@ class EMLE(_torch.nn.Module):
             else:
                 raise TypeError("'cell' must be of type 'torch.Tensor'")
 
-        # Pre-process the coordinates and apply the switching function.
-        self._xyz_qm, self._xyz_mm, self._charges_mm = _apply_cutoff(
-            self._atomic_numbers,
-            self._charges_mm,
-            self._xyz_qm,
-            self._xyz_mm,
-            cell,
-            self._cutoff,
-            self._switch_width,
-            preprocess,
-            use_switching_function,
-        )
-        if preprocess:
-            self._check_box(self._atomic_numbers, self._xyz_qm, cell)
+        if self._use_pme:
+            # Every MM charge is kept, and any image will do: only the QM
+            # region needs to be whole.
+            if cell is None:
+                raise ValueError("A cell is required with electrostatics='pme'")
+            self._xyz_qm = _make_whole(self._xyz_qm, cell)
+        else:
+            # Pre-process the coordinates and apply the switching function.
+            self._xyz_qm, self._xyz_mm, self._charges_mm = _apply_cutoff(
+                self._atomic_numbers,
+                self._charges_mm,
+                self._xyz_qm,
+                self._xyz_mm,
+                cell,
+                self._cutoff,
+                self._switch_width,
+                preprocess,
+                use_switching_function,
+            )
+            if preprocess:
+                self._check_box(self._atomic_numbers, self._xyz_qm, cell)
 
         # Ensure qm_charge is a tensor and repeat for batch size if necessary
         if isinstance(qm_charge, int):
@@ -639,6 +889,12 @@ class EMLE(_torch.nn.Module):
             q_core = q_core + q_val
             q_val = _torch.zeros_like(
                 q_core, dtype=self._charges_mm.dtype, device=self._device
+            )
+
+        if self._use_pme:
+            assert cell is not None
+            return self._pme_energy(
+                q_core, q_val, s, mu, theta, A_thole, cell * ANGSTROM_TO_BOHR
             )
 
         if self._use_fused_ops:

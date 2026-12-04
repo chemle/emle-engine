@@ -98,6 +98,46 @@ charges of the QM atoms and the switched MM charges. Only the short-range
 interactions are replaced, so the net charges cancel.
 
 
+Periodic electrostatics
+-----------------------
+
+Instead of truncating the embedding at a cutoff, the models can sum the QM/MM
+electrostatics over all periodic images of the MM charges by particle mesh
+Ewald (PME), with tin-foil boundary conditions. Create the model with
+``electrostatics="pme"``, and pass every MM atom and the cell when calling it:
+
+.. code-block:: python
+
+    model = ANI2xEMLE(electrostatics="pme", pme_cutoff=12.0)
+
+    energy = model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell=cell)
+
+The MM atoms can be in any image, and the QM region is made whole. The
+static energy, including any static dipoles and quadrupoles, and the field
+that induces the QM dipoles then include every image of the MM charges, and
+a net charge entering or leaving the region around the QM atoms gives no
+artefacts. ``cutoff``, ``preprocess`` and the switching function are not
+used.
+
+``pme_cutoff`` (in Angstrom) is the real-space cutoff. Only the QM/MM pairs
+are summed in real space, so a long cutoff is cheap, and it sets the
+splitting of the Ewald sum with ``pme_tolerance``. It must be shorter than
+half the cell width minus the size of the QM region. ``pme_order`` is the
+order of the B-splines, which should be 5 or more with static quadrupoles,
+and ``pme_spacing`` the grid spacing, set from ``pme_tolerance`` by default.
+With the defaults, the relative errors in the forces are about 1e-4.
+
+With ``qm_images=True``, the QM charges and static multipoles also interact
+with the periodic images of the QM region, which also polarise the induced
+dipoles. The interactions within the central copy of the QM region are those
+of the in vacuo model, and are not included.
+
+PME keeps the shapes of all tensors fixed after the first call, so it can be
+captured in a CUDA graph. The real-space sum runs over a fixed number of MM
+atoms, 1.5 times the number within ``pme_cutoff`` of the QM region on the
+first call.
+
+
 CUDA graphs
 -----------
 

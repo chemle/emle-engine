@@ -245,6 +245,12 @@ class ANI2xEMLE(_torch.nn.Module):
         switch_width=0.2,
         dense_aev=False,
         use_fused_ops=False,
+        electrostatics="cutoff",
+        pme_cutoff=12.0,
+        pme_spacing=None,
+        pme_order=4,
+        pme_tolerance=2e-5,
+        qm_images=False,
         device=None,
         dtype=None,
     ):
@@ -322,6 +328,28 @@ class ANI2xEMLE(_torch.nn.Module):
             and allows the model to be captured in a CUDA graph. See
             :class:`emle.models.EMLE` for the requirements.
 
+        electrostatics: str
+            How the QM/MM electrostatics are summed: "cutoff" (the default) or
+            "pme", over all periodic images of the MM charges. See
+            :class:`emle.models.EMLE`.
+
+        pme_cutoff: float
+            Real-space cutoff in Angstrom for "pme".
+
+        pme_spacing: float
+            Grid spacing in Angstrom for "pme". If None, it is set from
+            'pme_tolerance'.
+
+        pme_order: int
+            B-spline order for "pme", 5 or more with static quadrupoles.
+
+        pme_tolerance: float
+            Ewald error tolerance for "pme".
+
+        qm_images: bool
+            With "pme", whether the QM multipoles also interact with the
+            periodic images of the QM region.
+
         device: torch.device
             The device on which to run the model.
 
@@ -376,6 +404,12 @@ class ANI2xEMLE(_torch.nn.Module):
             dtype=dtype,
             create_aev_calculator=False,
             use_fused_ops=use_fused_ops,
+            electrostatics=electrostatics,
+            pme_cutoff=pme_cutoff,
+            pme_spacing=pme_spacing,
+            pme_order=pme_order,
+            pme_tolerance=pme_tolerance,
+            qm_images=qm_images,
         )
 
         if ani2x_model is not None:

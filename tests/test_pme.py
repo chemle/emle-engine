@@ -1,0 +1,399 @@
+"""Tests for the periodic QM/MM electrostatics (electrostatics="pme")."""
+
+import math
+
+import numpy
+import pytest
+import torch
+
+from emle.models import EMLE
+from emle.models._pme import PMEElectrostatics
+
+ANGSTROM_TO_BOHR = 1.8897261258369282
+
+
+def _ewald_reference(xyz_qm, xyz_mm, q_mm, L, beta=0.35, n_images=3, k_max=14):
+    """
+    Potential, gradient and Hessian of periodic point charges at the QM
+    points, by an explicit Ewald sum (no mesh), with tin-foil boundary
+    conditions. Charges at a QM point itself (r = 0) are left out of the
+    real-space sum, but not their images.
+    """
+    dtype = xyz_qm.dtype
+    V = L.prod()
+    rng = torch.arange(-n_images, n_images + 1, dtype=dtype)
+    shifts = (
+        torch.stack(torch.meshgrid(rng, rng, rng, indexing="ij"), -1).reshape(-1, 3) * L
+    )
+    rr = xyz_mm[None, :, None] + shifts[None, None] - xyz_qm[:, None, None]
+    r = rr.norm(dim=-1)
+    self = r < 1e-9
+    r = torch.where(self, torch.ones_like(r), r)
+    g = 2 * beta / math.sqrt(math.pi) * torch.exp(-((beta * r) ** 2))
+    b0 = torch.erfc(beta * r) / r
+    b1 = (b0 + g) / r**2
+    b2 = (3 * b1 + 2 * beta**2 * g) / r**2
+    q = q_mm[None, :, None] * ~self
+    phi = (q * b0).sum((1, 2))
+    grad = (q[..., None] * b1[..., None] * rr).sum((1, 2))
+    hess = torch.einsum("nms,nmsa,nmsc->nac", q * b2, rr, rr)
+    hess = hess - (q * b1).sum((1, 2))[:, None, None] * torch.eye(3, dtype=dtype)
+
+    m = torch.arange(-k_max, k_max + 1, dtype=dtype)
+    mm = torch.stack(torch.meshgrid(m, m, m, indexing="ij"), -1).reshape(-1, 3)
+    k = 2 * math.pi * mm[(mm != 0).any(1)] / L
+    k2 = (k * k).sum(1)
+    A = 4 * math.pi / (V * k2) * torch.exp(-k2 / (4 * beta**2))
+    phase = torch.einsum("kc,nmc->nkm", k, xyz_qm[:, None] - xyz_mm[None])
+    c = (q_mm * torch.cos(phase)).sum(-1)
+    s = (q_mm * torch.sin(phase)).sum(-1)
+    # The reciprocal sum includes each self term, erf(beta r) / r at r = 0.
+    q_self = (q_mm[None, :, None] * self).sum((1, 2))
+    phi = phi + (A * c).sum(1) - math.pi * q_mm.sum() / (V * beta**2)
+    phi = phi - 2 * beta / math.sqrt(math.pi) * q_self
+    eye = torch.eye(3, dtype=dtype)
+    hess = hess + 4 * beta**3 / (3 * math.sqrt(math.pi)) * q_self[:, None, None] * eye
+    grad = grad - (A[None, :, None] * s[..., None] * k).sum(1)
+    hess = hess - torch.einsum("k,nk,ka,kc->nac", A, c, k, k)
+    return phi, grad, hess
+
+
+def _random_box(seed=1, n_qm=6, n_mm=300):
+    torch.manual_seed(seed)
+    dtype = torch.float64
+    L = torch.tensor([22.0, 24.0, 26.0], dtype=dtype)
+    xyz_mm = torch.rand(n_mm, 3, dtype=dtype) * L
+    q_mm = torch.randn(n_mm, dtype=dtype)
+    q_mm = q_mm - q_mm.mean() + 0.001  # slightly charged: background term
+    xyz_qm = L / 2 + torch.randn(n_qm, 3, dtype=dtype)
+    return L, xyz_qm, xyz_mm, q_mm
+
+
+def _fields(mesh, xyz_qm, xyz_mm, q_mm, L, **kwargs):
+    n = xyz_qm.shape[0]
+    return mesh(
+        xyz_qm[None],
+        torch.ones(1, n, dtype=torch.bool),
+        torch.full((1, n), 0.4, dtype=xyz_qm.dtype),
+        xyz_mm[None],
+        q_mm[None],
+        torch.diag(L)[None],
+        **kwargs,
+    )
+
+
+def test_pme_fields():
+    """Potential, gradient and Hessian at the QM atoms match an explicit
+    Ewald sum."""
+    L, xyz_qm, xyz_mm, q_mm = _random_box()
+    mesh = PMEElectrostatics(cutoff=9.0, order=6, tolerance=1e-6).double()
+    out = _fields(mesh, xyz_qm, xyz_mm, q_mm, L)
+    phi = out["phi"][0] - q_mm.sum() * out["background"][0]
+    reference = _ewald_reference(xyz_qm, xyz_mm, q_mm, L)
+    for value, ref in zip([phi, out["grad"][0], out["hessian"][0]], reference):
+        assert (value - ref).abs().max() < 2e-6 * ref.abs().max()
+
+
+def test_pme_qm_images_charges():
+    """Fields of the periodic images of QM charges match an explicit Ewald
+    sum without the central copy."""
+    L, xyz_qm, xyz_mm, q_mm = _random_box()
+    q_qm = torch.randn(xyz_qm.shape[0], dtype=xyz_qm.dtype)
+    mesh = PMEElectrostatics(cutoff=9.0, order=6, tolerance=1e-7).double()
+    out = _fields(mesh, xyz_qm, xyz_mm, q_mm, L, qm_charges=q_qm[None])
+    phi = out["phi_img"][0] - q_qm.sum() * out["background"][0]
+
+    phi_ref, grad_ref, hessian_ref = _ewald_reference(xyz_qm, xyz_qm, q_qm, L)
+    rr = xyz_qm[None] - xyz_qm[:, None]  # R_j - R_i
+    r = rr.norm(dim=-1) + torch.eye(xyz_qm.shape[0], dtype=rr.dtype)
+    q = q_qm[None] * (1 - torch.eye(xyz_qm.shape[0], dtype=rr.dtype))
+    phi_ref = phi_ref - (q / r).sum(1)
+    grad_ref = grad_ref - (q[..., None] * rr / r[..., None] ** 3).sum(1)
+    eye = torch.eye(3, dtype=rr.dtype)
+    hessian_ref = hessian_ref - (
+        q[..., None, None]
+        * (
+            3 * rr[..., None] * rr[..., None, :] / r[..., None, None] ** 5
+            - eye / r[..., None, None] ** 3
+        )
+    ).sum(1)
+    # The image Hessian is a small remainder of the mesh Hessian of each
+    # charge's own smooth density, 4 beta^3 / 3 sqrt(pi) ~ 0.03, so its
+    # relative error is larger.
+    for value, ref, tolerance in zip(
+        [phi, out["grad_img"][0], out["hessian_img"][0]],
+        [phi_ref, grad_ref, hessian_ref],
+        [5e-6, 5e-6, 2e-4],
+    ):
+        assert (value - ref).abs().max() < tolerance * ref.abs().max()
+
+
+def _image_green(L, beta=0.25, n_images=2, k_max=12):
+    """
+    G(x, R): potential at x of the periodic images of a unit charge at R,
+    without the central copy (and with the neutralising background), by an
+    explicit Ewald sum. Smooth everywhere, so it can be differentiated.
+    """
+    dtype = L.dtype
+    V = L.prod()
+    n = torch.arange(-n_images, n_images + 1, dtype=dtype)
+    shifts = torch.stack(torch.meshgrid(n, n, n, indexing="ij"), -1).reshape(-1, 3)
+    shifts = shifts[(shifts != 0).any(1)] * L
+    m = torch.arange(-k_max, k_max + 1, dtype=dtype)
+    k = torch.stack(torch.meshgrid(m, m, m, indexing="ij"), -1).reshape(-1, 3)
+    k = 2 * math.pi * k[(k != 0).any(1)] / L
+    k2 = (k * k).sum(1)
+    A = 4 * math.pi / (V * k2) * torch.exp(-k2 / (4 * beta**2))
+    # erf(beta r) / r = 2 beta / sqrt(pi) sum_n (-beta^2 r^2)^n / (n! (2n + 1))
+    series = [
+        2
+        * beta
+        / math.sqrt(math.pi)
+        * (-(beta**2)) ** n
+        / (math.factorial(n) * (2 * n + 1))
+        for n in range(60)
+    ]
+
+    def green(z):
+        d = z[:3] - z[3:]
+        r = (d + shifts).norm(dim=-1)
+        real = (torch.erfc(beta * r) / r).sum()
+        reciprocal = (A * torch.cos(k @ d)).sum()
+        d2 = (d * d).sum()
+        central = sum(c * d2**n for n, c in enumerate(series))
+        return real + reciprocal - central - math.pi / (V * beta**2)
+
+    return green
+
+
+def test_pme_qm_images_multipoles():
+    """The image energy of QM charges, dipoles and quadrupoles matches an
+    explicit Ewald sum: E = 1/2 sum_ij D_i D_j G(R_i, R_j), with D the
+    multipole operators q + mu . grad + 1/2 Theta : grad grad."""
+    from torch.func import jacfwd
+
+    L, xyz_qm, xyz_mm, q_mm = _random_box(n_qm=2)
+    xyz_qm = L / 2 + 0.6 * (xyz_qm - L / 2)
+    dtype = xyz_qm.dtype
+    q = torch.randn(2, dtype=dtype)
+    mu = torch.randn(2, 3, dtype=dtype)
+    theta = torch.randn(2, 3, 3, dtype=dtype)
+    theta = theta + theta.transpose(-1, -2)
+    trace = theta.diagonal(dim1=-2, dim2=-1).sum(-1)
+    theta = theta - trace[:, None, None] * torch.eye(3, dtype=dtype) / 3
+
+    mesh = PMEElectrostatics(cutoff=9.0, order=6, tolerance=1e-8).double()
+    out = _fields(
+        mesh,
+        xyz_qm,
+        xyz_mm,
+        q_mm,
+        L,
+        qm_charges=q[None],
+        qm_dipoles=mu[None],
+        qm_quadrupoles=theta[None],
+    )
+    E = 0.5 * (
+        (q * out["phi_img"][0]).sum()
+        + (mu * out["grad_img"][0]).sum()
+        + 0.5 * (theta * out["hessian_img"][0]).sum()
+        - q.sum() ** 2 * out["background"][0]
+    )
+
+    # Derivatives of G(x, R) of orders 0 to 4 in z = (x, R).
+    derivatives = [_image_green(L)]
+    for _ in range(4):
+        derivatives.append(jacfwd(derivatives[-1]))
+    E_ref = 0.0
+    for i in range(2):
+        for j in range(2):
+            z = torch.cat([xyz_qm[i], xyz_qm[j]])
+            D = [derivative(z) for derivative in derivatives]
+            for a, field in enumerate([q[i], mu[i], 0.5 * theta[i]]):
+                for b, source in enumerate([q[j], mu[j], 0.5 * theta[j]]):
+                    block = D[a + b][(slice(0, 3),) * a + (slice(3, 6),) * b]
+                    E_ref = (
+                        E_ref + 0.5 * (torch.tensordot(field, source, 0) * block).sum()
+                    )
+    assert abs(E - E_ref) < 1e-6 * abs(E_ref)
+
+
+def test_pme_rotation():
+    """Rotating everything, cell included (so that it is no longer diagonal),
+    leaves the fractional coordinates and so the mesh unchanged: phi is
+    invariant, and gradients and Hessians, of the MM charges and of the QM
+    images, rotate with the system."""
+    L, xyz_qm, xyz_mm, q_mm = _random_box(n_qm=3)
+    dtype = xyz_qm.dtype
+    q = torch.randn(1, 3, dtype=dtype)
+    mu = torch.randn(1, 3, 3, dtype=dtype)
+    theta = torch.randn(1, 3, 3, 3, dtype=dtype)
+    theta = theta + theta.transpose(-1, -2)
+    trace = theta.diagonal(dim1=-2, dim2=-1).sum(-1)
+    theta = theta - trace[..., None, None] * torch.eye(3, dtype=dtype) / 3
+    R = torch.linalg.qr(torch.randn(3, 3, dtype=dtype))[0]
+
+    def fields(R):
+        mesh = PMEElectrostatics(cutoff=9.0, order=5).double()
+        n = xyz_qm.shape[0]
+        return mesh(
+            (xyz_qm @ R.T)[None],
+            torch.ones(1, n, dtype=torch.bool),
+            torch.full((1, n), 0.4, dtype=dtype),
+            (xyz_mm @ R.T)[None],
+            q_mm[None],
+            (torch.diag(L) @ R.T)[None],
+            True,
+            q,
+            mu @ R.T,
+            R @ theta @ R.T,
+        )
+
+    out, rotated = fields(torch.eye(3, dtype=dtype)), fields(R)
+    for name in ["phi", "phi_val", "phi_img"]:
+        assert torch.allclose(rotated[name], out[name], rtol=1e-9, atol=1e-12)
+    for name in ["grad", "field_damped", "grad_img"]:
+        assert torch.allclose(rotated[name], out[name] @ R.T, rtol=1e-9, atol=1e-12)
+    for name in ["hessian", "hessian_img"]:
+        assert torch.allclose(rotated[name], R @ out[name] @ R.T, rtol=1e-9, atol=1e-12)
+
+
+def _inputs(dtype=torch.float64):
+    z = torch.tensor(numpy.load("tests/input/atomic_numbers.npy"))
+    q_mm = torch.tensor(numpy.load("tests/input/charges_mm.npy"), dtype=dtype)
+    xyz_qm = torch.tensor(numpy.load("tests/input/xyz_qm.npy"), dtype=dtype)
+    xyz_mm = torch.tensor(numpy.load("tests/input/xyz_mm.npy"), dtype=dtype)
+    return z, q_mm - q_mm.mean(), xyz_qm, xyz_mm
+
+
+def test_pme_large_box():
+    """In a large box, the periodic energy is the non-periodic one plus the
+    tin-foil surface term, (4 pi / 3 V) mu_QM . mu_MM."""
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    L = 120.0
+    reference = EMLE(dtype=torch.float64, method="mechanical")
+    E_ref = reference(z, q_mm, xyz_qm, xyz_mm)[0]
+    model = EMLE(
+        dtype=torch.float64,
+        method="mechanical",
+        electrostatics="pme",
+        pme_tolerance=1e-6,
+        pme_spacing=0.5,
+        pme_order=6,
+    )
+    E = model(z, q_mm, xyz_qm, xyz_mm, cell=torch.eye(3, dtype=torch.float64) * L)[0]
+
+    s, q_core, q_val, _ = reference._emle_base(
+        z[None], xyz_qm[None], torch.zeros(1, dtype=torch.float64)
+    )
+    mu_qm = ((q_core + q_val)[0, :, None] * xyz_qm).sum(0) * ANGSTROM_TO_BOHR
+    mu_mm = (q_mm[:, None] * xyz_mm).sum(0) * ANGSTROM_TO_BOHR
+    surface = 4 * math.pi / (3 * (L * ANGSTROM_TO_BOHR) ** 3) * (mu_qm @ mu_mm)
+    assert abs((E - E_ref + surface).item()) < 0.05 * abs(surface.item())
+
+
+def test_pme_static_multipoles():
+    """
+    With static dipoles and quadrupoles from an external model, the periodic
+    energy in a large box is the non-periodic one plus the tin-foil surface
+    term, now with the QM dipole moment including the atomic dipoles, and
+    a quadrupole gives the same energy traced or traceless.
+    """
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    L = 120.0
+    cell = torch.eye(3, dtype=torch.float64) * L
+    kwargs = dict(dtype=torch.float64, method="mechanical")
+    reference = EMLE(**kwargs)
+    model = EMLE(
+        **kwargs,
+        electrostatics="pme",
+        pme_tolerance=1e-6,
+        pme_spacing=0.5,
+        pme_order=6,
+    )
+
+    torch.manual_seed(0)
+    n = len(z)
+    s, q_core, q_val, _ = reference._emle_base(
+        z[None], xyz_qm[None], torch.zeros(1, dtype=torch.float64)
+    )
+    mu = 0.1 * torch.randn(1, n, 3, dtype=torch.float64)
+    theta = 0.2 * torch.randn(1, n, 3, 3, dtype=torch.float64)
+    theta = theta + theta.transpose(-1, -2)
+    params = {
+        "s": s,
+        "q_core": q_core,
+        "q_val": q_val,
+        "a_Thole": reference._emle_base.a_Thole,
+        "k_Z": reference._emle_base.k_Z,
+        "mu": mu,
+        "theta": theta,
+    }
+    inputs = (z[None], q_mm[None], xyz_qm[None], xyz_mm[None])
+    E_ref = reference(*inputs, external_params=params)[0]
+    E = model(*inputs, cell=cell, external_params=params)[0]
+
+    mu_qm = ((q_core + q_val)[0, :, None] * xyz_qm).sum(0) * ANGSTROM_TO_BOHR
+    mu_qm = mu_qm + mu[0].sum(0)
+    mu_mm = (q_mm[:, None] * xyz_mm).sum(0) * ANGSTROM_TO_BOHR
+    surface = 4 * math.pi / (3 * (L * ANGSTROM_TO_BOHR) ** 3) * (mu_qm @ mu_mm)
+    assert abs((E - E_ref + surface).item()) < 0.05 * abs(surface.item())
+
+    trace = theta.diagonal(dim1=-2, dim2=-1).sum(-1)[..., None, None]
+    traceless = theta - trace * torch.eye(3, dtype=torch.float64) / 3
+    E_traceless = model(
+        *inputs, cell=cell, external_params=dict(params, theta=traceless)
+    )[0]
+    assert torch.allclose(E, E_traceless)
+
+
+@pytest.mark.parametrize("qm_images", [False, True])
+def test_pme_forces(qm_images):
+    """Forces on the QM and MM atoms (induced energy included) match finite
+    differences, and the scripted model gives the same energies."""
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    cell = torch.eye(3, dtype=torch.float64) * 30.0
+    model = EMLE(
+        dtype=torch.float64, electrostatics="pme", pme_cutoff=9.0, qm_images=qm_images
+    )
+    a = xyz_qm.clone().requires_grad_()
+    b = xyz_mm.clone().requires_grad_()
+    E = model(z, q_mm, a, b, cell=cell)
+    ga, gb = torch.autograd.grad(E.sum(), (a, b))
+
+    def energy(xq, xm):
+        return model(z, q_mm, xq, xm, cell=cell).sum()
+
+    h = 1e-5
+    for x, g, index, is_qm in [
+        (xyz_qm, ga, (3, 1), True),
+        (xyz_mm, gb, (10, 2), False),
+    ]:
+        plus, minus = x.clone(), x.clone()
+        plus[index] += h
+        minus[index] -= h
+        if is_qm:
+            fd = (energy(plus, xyz_mm) - energy(minus, xyz_mm)) / (2 * h)
+        else:
+            fd = (energy(xyz_qm, plus) - energy(xyz_qm, minus)) / (2 * h)
+        assert torch.isclose(g[index], fd, rtol=1e-6, atol=1e-10)
+
+    scripted = torch.jit.script(
+        EMLE(
+            dtype=torch.float64,
+            electrostatics="pme",
+            pme_cutoff=9.0,
+            qm_images=qm_images,
+        )
+    )
+    assert torch.allclose(scripted(z, q_mm, xyz_qm, xyz_mm, cell=cell), E)
+
+
+def test_pme_requires_cell():
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    with pytest.raises(Exception):
+        EMLE(dtype=torch.float64, electrostatics="pme")(z, q_mm, xyz_qm, xyz_mm)
+    with pytest.raises(ValueError):
+        EMLE(electrostatics="ewald")
+    with pytest.raises(ValueError):
+        EMLE(qm_images=True)

@@ -5,6 +5,7 @@ Changelog
 -----------------------------------------------------------------------------
 
 * Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
+* Added periodic QM/MM electrostatics by particle mesh Ewald, with `electrostatics="pme"` on `EMLE`, `ANI2xEMLE`, `MACEEMLE`, `MACEEMLEJoint` and `DeePMDEMLE`. The static energy, including static dipoles and quadrupoles, and the field inducing the QM dipoles include all periodic images of the MM charges, and optionally (`qm_images=True`) of the QM region. The model can be captured in a CUDA graph.
 
 [2.2.1](https://github.com/chemle/emle-engine/compare/v2.2.0...v2.2.1) - Dec 2026
 -----------------------------------------------------------------------------
