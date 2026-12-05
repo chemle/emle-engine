@@ -861,6 +861,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         switch_width=0.2,
         dense_graph=False,
         use_fused_ops=False,
+        use_symmetrix=False,
         device=None,
         dtype=None,
         alpha_mode="fixed",
@@ -945,6 +946,12 @@ class MACEEMLEJoint(_torch.nn.Module):
             Whether to use the fused C++/CUDA operators (see emle._ops) for the
             EMLE model. See :class:`emle.models.EMLE` for the requirements.
 
+        use_symmetrix: bool
+            Whether to evaluate the MACE model(s), which must be EnergyEMLEMACE
+            models, with the CUDA kernels of Symmetrix (see _symmetrix.py). The
+            file Symmetrix needs is extracted from each model on first use and
+            kept in the torch hub cache.
+
         device: torch.device
             The device on which to run the model.
 
@@ -1014,6 +1021,15 @@ class MACEEMLEJoint(_torch.nn.Module):
 
         self._mace_models = _torch.nn.ModuleList()
         for model in mace_model:
+            # A model to evaluate with Symmetrix.
+            if use_symmetrix:
+                from ._symmetrix import SymmetrixEMLEMACE as _SymmetrixEMLEMACE
+
+                self._mace_models.append(
+                    _SymmetrixEMLEMACE(model, self._dtype).to(device)
+                )
+                continue
+
             source_model = self._load_mace_model(model, device)
 
             # Already-compiled models (RecursiveScriptModule) cannot have their
@@ -1452,6 +1468,8 @@ class MACEEMLEJoint(_torch.nn.Module):
                 "shifts": shifts,
                 "cell": self._cell if cell_i is None else cell_i,
                 "total_charge": total_charge,
+                # Read on the host by SymmetrixEMLEMACE.
+                "state": _torch.tensor(i),
             }
 
             # Run MACE once, reusing its output to feed EMLE via external_params.

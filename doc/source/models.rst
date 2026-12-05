@@ -127,6 +127,12 @@ C++/CUDA operators instead, which are faster and use much less memory (see
 QM atoms to MACE, rather than only those within its cutoff. All of these
 options give the same results as the default models.
 
+``MACEEMLEJoint`` can also evaluate the MACE of an EMLE-MACE model with the
+CUDA kernels of `Symmetrix <https://github.com/wcwitt/symmetrix>`__, with or
+without a CUDA graph: pass ``use_symmetrix=True`` (see :ref:`ref_install` for
+the requirements). The results differ slightly from those of the PyTorch
+model, since the radial functions are interpolated.
+
 CUDA graphs aren't supported for ``DeePMDEMLE``, or for the MACE models when
 more than one MACE model is used for query by committee.
 

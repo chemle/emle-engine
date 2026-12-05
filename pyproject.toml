@@ -67,7 +67,7 @@ script-files = [
 ]
 
 [tool.setuptools.package-data]
-emle = ["_csrc/*.cpp", "_csrc/*.cu"]
+emle = ["_csrc/*.cpp", "_csrc/*.cu", "_csrc/*.h"]
 
 [tool.setuptools.packages.find]
 include = ["emle", "emle.*"]
@@ -154,6 +154,8 @@ system-requirements = { cuda = "12" }
 cuda-version = "12.*"
 cuda-nvcc = "*"
 cuda-cudart-dev = "*"
+# For the kernels of use_symmetrix.
+libcublas-dev = "*"
 pytorch = { version = "*", build = "cuda*" }
 
 [tool.pixi.feature.cuda.activation.env]

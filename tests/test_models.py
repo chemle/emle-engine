@@ -1939,6 +1939,102 @@ def test_mace_cuda_graph(
         assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+def test_mace_symmetrix(tmp_path, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that a MACEEMLEJoint model whose MACE is evaluated by Symmetrix, in
+    a CUDA graph, gives the energies and gradients of the PyTorch model for a
+    batch of two configurations with different atoms.
+    """
+    from e3nn import o3
+    from emle_mace.models import EnergyEMLEMACE
+    from mace import modules
+
+    torch.manual_seed(0)
+    mace = EnergyEMLEMACE(
+        r_max=5.0,
+        num_bessel=8,
+        num_polynomial_cutoff=6,
+        max_ell=3,
+        interaction_cls=modules.interaction_classes[
+            "RealAgnosticResidualInteractionBlock"
+        ],
+        interaction_cls_first=modules.interaction_classes[
+            "RealAgnosticInteractionBlock"
+        ],
+        num_interactions=2,
+        num_elements=4,
+        hidden_irreps=o3.Irreps("64x0e + 64x1o + 64x2e"),
+        MLP_irreps=o3.Irreps("16x0e"),
+        atomic_energies=numpy.zeros(4),
+        avg_num_neighbors=8.0,
+        atomic_numbers=[1, 6, 7, 8],
+        correlation=3,
+        gate=torch.nn.functional.silu,
+        max_static_L=2,
+        use_flexible_alpha=True,
+        # Physical widths, core charges and k_alpha from random weights.
+        k_alpha_cap_lo=0.5,
+        k_alpha_cap_hi=2.0,
+        q_core_fixed=[1.0, 4.0, 5.0, 6.0],
+        s_cap_lo=[0.2, 0.3, 0.3, 0.3],
+        s_cap_hi=[0.5, 0.7, 0.6, 0.6],
+    ).eval()
+    torch.save(mace, tmp_path / "model")
+
+    device = torch.device("cuda")
+    kwargs = dict(
+        alpha_mode="flexible",
+        dense_graph=True,
+        device=device,
+        dtype=torch.float64,
+    )
+    reference = MACEEMLEJoint(mace_model=str(tmp_path / "model"), **kwargs)
+    model = MACEEMLEJoint(
+        mace_model=str(tmp_path / "model"), use_symmetrix=True, **kwargs
+    )
+
+    # The second configuration has a nitrogen in place of the first carbon.
+    z = atomic_numbers.to(device).repeat(2, 1)
+    z[1, (z[1] == 6).nonzero()[0]] = 7
+    q = charges_mm.to(device).double().repeat(2, 1)
+    x = xyz_qm.detach().to(device).double().repeat(2, 1, 1).requires_grad_(True)
+    y = xyz_mm.detach().to(device).double().repeat(2, 1, 1).requires_grad_(True)
+
+    def step(model, z):
+        energy = model(z, q, x, y)
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y))
+
+    # Warm up on a side stream, as required before capture.
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            step(model, z)
+    torch.cuda.current_stream().wait_stream(stream)
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = step(model, z)
+
+    # Replay with displaced coordinates.
+    with torch.no_grad():
+        x.add_(0.01)
+        y.sub_(0.01)
+    graph.replay()
+    expected = step(reference, z)
+    assert not torch.allclose(expected[0][:, 0], expected[0][:, 1])
+    for a, b in zip(outputs, expected):
+        # Limited by the 256 spline points of the extracted file (5e-6 here).
+        assert torch.allclose(a, b, rtol=1e-4, atol=1e-4 * float(b.abs().max()))
+
+    # The graph gives NaN once its model was called with other atoms.
+    step(model, z.flip(0))
+    graph.replay()
+    assert outputs[0].isnan().any()
+
+
 @pytest.mark.parametrize("method", ["electrostatic", "mechanical", "nonpol"])
 @pytest.mark.parametrize("alpha_mode", ["fixed", "flexible"])
 @pytest.mark.parametrize(
