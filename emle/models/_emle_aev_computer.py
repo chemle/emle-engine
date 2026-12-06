@@ -78,7 +78,7 @@ def _check_cuaev(aev_computer):
             _copy.deepcopy(aev_computer.angular),
             num_species=aev_computer.num_species,
         ).to(device="cuda", dtype=_torch.float32)
-        species = _torch.tensor([[0, 1, 2, 3]], device="cuda")
+        species = _torch.arange(4, device="cuda")[None] % aev_computer.num_species
         xyz = _torch.tensor(
             [[[0.0, 0.0, 0.0], [1.1, 0.0, 0.0], [0.0, 1.2, 0.0], [0.3, 0.4, 1.1]]],
             device="cuda",
