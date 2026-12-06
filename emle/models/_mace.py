@@ -999,7 +999,7 @@ class MACEEMLEJoint(_torch.nn.Module):
             use_fused_ops=use_fused_ops,
             device=device,
             dtype=dtype,
-            create_aev_calculator=True,
+            create_aev_calculator=False,
         )
 
         if not isinstance(mace_model, (list, tuple)):
