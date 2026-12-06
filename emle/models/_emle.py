@@ -190,7 +190,10 @@ class EMLE(_torch.nn.Module):
             raise TypeError("'switch_width' must be of type 'float'")
         self.set_cutoff(cutoff, switch_width)
 
-        if model is not None:
+        if isinstance(model, dict):
+            # The parameters themselves: from MACEEMLEJoint, which has no file.
+            self._model = None
+        elif model is not None:
             if not isinstance(model, str):
                 raise TypeError("'model' must be of type 'str'")
 
@@ -241,7 +244,11 @@ class EMLE(_torch.nn.Module):
 
         # Load the model parameters.
         try:
-            params = _scipy_io.loadmat(model, squeeze_me=True)
+            params = (
+                model
+                if isinstance(model, dict)
+                else _scipy_io.loadmat(model, squeeze_me=True)
+            )
         except:
             raise IOError(f"Unable to load model parameters from: '{model}'")
 
@@ -488,8 +495,8 @@ class EMLE(_torch.nn.Module):
                     Valence charges.
                 'a_Thole': torch.Tensor (scalar)
                     Thole damping parameter.
-                'k_Z': torch.Tensor (N_SPECIES,)
-                    Per-species alpha/volume ratios.
+                'k_Z': torch.Tensor (1, N_QM_ATOMS)
+                    The alpha/volume ratio of the species of each atom.
                 'mu': Optional[torch.Tensor] (1, N_QM_ATOMS, 3)
                     Static atomic dipoles (optional; included in the static
                     energy when present).
@@ -601,8 +608,7 @@ class EMLE(_torch.nn.Module):
             xyz_qm_bohr = self._xyz_qm * ANGSTROM_TO_BOHR
             mask = atomic_numbers > 0
 
-            species_id = self._emle_base._species_map[atomic_numbers]
-            k = external_params["k_Z"][species_id]
+            k = external_params["k_Z"]
 
             # Flexible alpha: per-atom correction to the per-species ratio.
             k_alpha = external_params.get("k_alpha")

@@ -873,8 +873,8 @@ class MACEEMLEJoint(_torch.nn.Module):
         ----------
 
         emle_model: str
-            Path to a custom EMLE model parameter file. If None, the default
-            model will be used.
+            Unused: every parameter of the EMLE model comes from the MACE
+            model.
 
         emle_method: str
             The desired embedding method. Options are:
@@ -988,8 +988,20 @@ class MACEEMLEJoint(_torch.nn.Module):
 
         # Create an instance of the EMLE model.
         # a_Thole, k_Z and k_alpha come from the MACE model, so EMLE is fixed.
+        # Hence placeholders for the parameters that EMLE reads from a file.
         self._emle = _EMLE(
-            model=emle_model,
+            model={
+                "species": [1],
+                "q_core": [1.0],
+                "aev_mask": [True],
+                "n_ref": [1],
+                "ref_aev": [[[1.0]]],
+                "a_QEq": 1.0,
+                "a_Thole": 1.0,
+                "s_ref": [[1.0]],
+                "chi_ref": [[1.0]],
+                "k_Z": [1.0],
+            },
             method=emle_method,
             alpha_mode="fixed",
             mm_charges=mm_charges,
@@ -1598,7 +1610,7 @@ class MACEEMLEJoint(_torch.nn.Module):
                     "q_core": q_core,
                     "q_val": q_val,
                     "a_Thole": a_Thole,
-                    "k_Z": k_Z,
+                    "k_Z": k_Z[self._z_to_index[atomic_numbers[i : i + 1]]],
                 }
                 if mu is not None:
                     external_params["mu"] = mu
