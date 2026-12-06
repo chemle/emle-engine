@@ -1375,6 +1375,11 @@ class MACEEMLEJoint(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
+        # The MACE outputs used by the EMLE model are of the model's dtype.
+        xyz_qm = xyz_qm.to(self._dtype)
+        xyz_mm = xyz_mm.to(self._dtype)
+        charges_mm = charges_mm.to(self._dtype)
+
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,

@@ -435,6 +435,18 @@ def test_mace_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
 
 @pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
 @pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+def test_mace_joint_input_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that a MACEEMLEJoint model takes inputs of a dtype other than its
+    own, as Sire passes them.
+    """
+    model = _create_mace_model(True, dtype=torch.float64)
+    energy = model(atomic_numbers, charges_mm, xyz_qm.detach(), xyz_mm.detach())
+    assert energy.dtype == torch.float64
+
+
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
 @pytest.mark.parametrize("script", [False, True])
 def test_mace_node_attrs(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
