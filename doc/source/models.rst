@@ -131,7 +131,8 @@ options give the same results as the default models.
 CUDA kernels of `Symmetrix <https://github.com/wcwitt/symmetrix>`__, with or
 without a CUDA graph: pass ``use_symmetrix=True`` (see :ref:`ref_install` for
 the requirements). The results differ slightly from those of the PyTorch
-model, since the radial functions are interpolated.
+model, since the radial functions are interpolated. The configurations of a
+batch must have the same number of QM atoms: zero-padded ones raise an error.
 
 Such a model keeps the intermediates of its last evaluation, so the gradients
 must be computed before it is evaluated again (it raises an error otherwise),

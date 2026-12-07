@@ -512,7 +512,7 @@ class SymmetrixEMLEMACE(_torch.nn.Module):
         positions = data["positions"]
         types = data["node_attrs"].argmax(dim=1)
         n = positions.shape[0]
-        # Padding atoms, with no element, get -1, which the backbone rejects.
+        # Padding atoms, with no element, get -1, which the backbones reject.
         numbers = self.atomic_numbers[types].masked_fill(
             data["node_attrs"].sum(dim=1) == 0, -1
         )

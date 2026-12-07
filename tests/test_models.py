@@ -2113,6 +2113,12 @@ def test_mace_symmetrix_interleaved(
     with pytest.raises(RuntimeError, match="called again"):
         torch.autograd.grad(energy.sum(), x)
 
+    # Zero-padded configurations are rejected.
+    z = z.clone()
+    z[-1] = 0
+    with pytest.raises(RuntimeError, match="zero-padded"):
+        first(z, q, x, y)
+
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 @pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")

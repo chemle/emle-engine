@@ -59,6 +59,9 @@ class BackboneFunction : public torch::autograd::Function<BackboneFunction> {
     C10_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
     if (capture == cudaStreamCaptureStatusNone && !(e.numbers.defined() && torch::equal(e.numbers, numbers))) {
       const auto z = numbers.to(torch::kCPU, torch::kInt).contiguous();
+      TORCH_CHECK(z.ne(-1).all().item<bool>(),
+                  "Symmetrix does not support zero-padded configurations: use_symmetrix=True needs batches of "
+                  "configurations with the same number of QM atoms");
       b.setup(int(z.numel()), z.data_ptr<int>());
       e.rows = torch::tensor(std::vector<int64_t>(b.rows.begin(), b.rows.end())).to(x.device());
       // In place where possible, for the check of the atoms in graphs captured before.

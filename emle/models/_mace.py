@@ -956,7 +956,8 @@ class MACEEMLEJoint(_torch.nn.Module):
             Whether to evaluate the MACE model(s), which must be EnergyEMLEMACE
             models, with the CUDA kernels of Symmetrix (see _symmetrix.py). The
             file Symmetrix needs is extracted from each model on first use and
-            kept in the torch hub cache.
+            kept in the torch hub cache. The configurations of a batch must
+            have the same number of QM atoms (no zero-padding).
 
         device: torch.device
             The device on which to run the model.
