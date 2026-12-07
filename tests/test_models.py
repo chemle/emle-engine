@@ -2011,13 +2011,15 @@ def symmetrix_mace_file(tmp_path_factory):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 @pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+@pytest.mark.parametrize("scripted", [False, True])
 def test_mace_symmetrix(
-    symmetrix_mace_file, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+    symmetrix_mace_file, atomic_numbers, charges_mm, xyz_qm, xyz_mm, scripted
 ):
     """
     Check that a MACEEMLEJoint model whose MACE is evaluated by Symmetrix, in
     a CUDA graph, gives the energies and gradients of the PyTorch model for a
-    batch of two configurations with different atoms.
+    batch of two configurations with different atoms, also once scripted,
+    saved and loaded, as by Sire.
     """
     device = torch.device("cuda")
     kwargs = dict(
@@ -2028,6 +2030,11 @@ def test_mace_symmetrix(
     )
     reference = MACEEMLEJoint(mace_model=symmetrix_mace_file, **kwargs)
     model = MACEEMLEJoint(mace_model=symmetrix_mace_file, use_symmetrix=True, **kwargs)
+    if scripted:
+        buffer = io.BytesIO()
+        torch.jit.save(torch.jit.script(model), buffer)
+        buffer.seek(0)
+        model = torch.jit.load(buffer)
 
     # The second configuration has a nitrogen in place of the first carbon.
     z = atomic_numbers.to(device).repeat(2, 1)

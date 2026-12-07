@@ -139,6 +139,10 @@ and it can't be used from several threads at once. A CUDA graph is valid for
 the molecule it was captured with: once the model has been evaluated with
 another one, replaying the graph gives NaN, or is undefined if that molecule
 has more atoms.
+A scripted model refers to the file extracted for Symmetrix in the torch hub
+cache, so once saved it can be loaded on the machine it was created on only,
+and after the kernels were loaded by creating a model with
+``use_symmetrix=True``.
 
 CUDA graphs aren't supported for ``DeePMDEMLE``, or for the MACE models when
 more than one MACE model is used for query by committee.
