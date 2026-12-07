@@ -133,6 +133,13 @@ without a CUDA graph: pass ``use_symmetrix=True`` (see :ref:`ref_install` for
 the requirements). The results differ slightly from those of the PyTorch
 model, since the radial functions are interpolated.
 
+Such a model keeps the intermediates of its last evaluation, so the gradients
+must be computed before it is evaluated again (it raises an error otherwise),
+and it can't be used from several threads at once. A CUDA graph is valid for
+the molecule it was captured with: once the model has been evaluated with
+another one, replaying the graph gives NaN, or is undefined if that molecule
+has more atoms.
+
 CUDA graphs aren't supported for ``DeePMDEMLE``, or for the MACE models when
 more than one MACE model is used for query by committee.
 

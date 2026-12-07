@@ -1966,14 +1966,9 @@ def test_mace_cuda_graph(
         assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
-@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
-def test_mace_symmetrix(tmp_path, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
-    """
-    Check that a MACEEMLEJoint model whose MACE is evaluated by Symmetrix, in
-    a CUDA graph, gives the energies and gradients of the PyTorch model for a
-    batch of two configurations with different atoms.
-    """
+@pytest.fixture(scope="module")
+def symmetrix_mace_file(tmp_path_factory):
+    """An EnergyEMLEMACE model with random weights."""
     from e3nn import o3
     from emle_mace.models import EnergyEMLEMACE
     from mace import modules
@@ -2008,8 +2003,21 @@ def test_mace_symmetrix(tmp_path, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
         s_cap_lo=[0.2, 0.3, 0.3, 0.3],
         s_cap_hi=[0.5, 0.7, 0.6, 0.6],
     ).eval()
-    torch.save(mace, tmp_path / "model")
+    path = str(tmp_path_factory.mktemp("symmetrix") / "model")
+    torch.save(mace, path)
+    return path
 
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+def test_mace_symmetrix(
+    symmetrix_mace_file, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that a MACEEMLEJoint model whose MACE is evaluated by Symmetrix, in
+    a CUDA graph, gives the energies and gradients of the PyTorch model for a
+    batch of two configurations with different atoms.
+    """
     device = torch.device("cuda")
     kwargs = dict(
         alpha_mode="flexible",
@@ -2017,10 +2025,8 @@ def test_mace_symmetrix(tmp_path, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
         device=device,
         dtype=torch.float64,
     )
-    reference = MACEEMLEJoint(mace_model=str(tmp_path / "model"), **kwargs)
-    model = MACEEMLEJoint(
-        mace_model=str(tmp_path / "model"), use_symmetrix=True, **kwargs
-    )
+    reference = MACEEMLEJoint(mace_model=symmetrix_mace_file, **kwargs)
+    model = MACEEMLEJoint(mace_model=symmetrix_mace_file, use_symmetrix=True, **kwargs)
 
     # The second configuration has a nitrogen in place of the first carbon.
     z = atomic_numbers.to(device).repeat(2, 1)
@@ -2060,6 +2066,44 @@ def test_mace_symmetrix(tmp_path, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     step(model, z.flip(0))
     graph.replay()
     assert outputs[0].isnan().any()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+def test_mace_symmetrix_interleaved(
+    symmetrix_mace_file, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that a forward pass of another Symmetrix model of the same file
+    leaves the gradients of a model unchanged, and that the model fails rather
+    than give the gradients of its own second forward pass.
+    """
+    device = torch.device("cuda")
+    first, second = (
+        MACEEMLEJoint(
+            mace_model=symmetrix_mace_file,
+            use_symmetrix=True,
+            dense_graph=True,
+            device=device,
+            dtype=torch.float64,
+        )
+        for _ in range(2)
+    )
+    z = atomic_numbers.to(device)
+    q = charges_mm.to(device).double()
+    x = xyz_qm.detach().to(device).double().requires_grad_(True)
+    y = xyz_mm.detach().to(device).double()
+
+    expected = torch.autograd.grad(first(z, q, x, y).sum(), x)[0]
+    energy = first(z, q, x, y)
+    # Scaled, since a translation leaves the MACE features unchanged.
+    second(z, q, x * 1.05, y)
+    grad = torch.autograd.grad(energy.sum(), x, retain_graph=True)[0]
+    assert torch.allclose(grad, expected, rtol=1e-8, atol=1e-10)
+
+    first(z, q, x * 1.05, y)
+    with pytest.raises(RuntimeError, match="called again"):
+        torch.autograd.grad(energy.sum(), x)
 
 
 @pytest.mark.parametrize("method", ["electrostatic", "mechanical", "nonpol"])

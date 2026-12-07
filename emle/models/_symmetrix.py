@@ -400,7 +400,7 @@ def _extracted(model):
 class SymmetrixEMLEMACE(_torch.nn.Module):
     """
     Stand-in for an EnergyEMLEMACE model: the features of the two layers come
-    from torch.ops.emle_symmetrix.backbone and the readouts are applied here.
+    from torch.classes.emle_symmetrix.Backbones and the readouts are applied here.
     """
 
     def __init__(self, file, dtype=_torch.float32):
@@ -417,7 +417,10 @@ class SymmetrixEMLEMACE(_torch.nn.Module):
         if any(n != 1 for n in num_out[1:]):
             raise ValueError("Expected one output channel for each L > 0")
 
-        self._file = _os.path.abspath(file)
+        # Its own backbones: they keep the intermediates of the last call.
+        self._backbones = _torch.classes.emle_symmetrix.Backbones(
+            _os.path.abspath(file)
+        )
         self._L: int = emle["L_out"]
         self.max_static_L: int = emle["L_out"]
         self._num_hidden: List[int] = emle["readout_2_num_hidden"]
@@ -498,11 +501,11 @@ class SymmetrixEMLEMACE(_torch.nn.Module):
         numbers = self.atomic_numbers[types].masked_fill(
             data["node_attrs"].sum(dim=1) == 0, -1
         )
-        # "state" is the index of the configuration in its batch: the backbone
-        # keeps the atoms of each one, since it can't read them during CUDA
-        # graph capture.
-        M0, M1, rows = _torch.ops.emle_symmetrix.backbone(
-            self._file, int(data["state"]), numbers, positions
+        # "state" is the index of the configuration in its batch: there is a
+        # backbone for each one, which keeps its atoms, since it can't read
+        # them during CUDA graph capture.
+        M0, M1, rows = self._backbones.forward(
+            int(data["state"]), numbers, positions
         )
 
         # [n, (L+1)^2, C] in the order of the atoms
