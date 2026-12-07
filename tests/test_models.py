@@ -1565,7 +1565,6 @@ def test_emle_dense_aev():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 def test_cuaev_check_few_species():
     """
     Check that the cuAEV check stays within the species of an AEV computer
@@ -1580,6 +1579,7 @@ def test_cuaev_check_few_species():
     assert torch.zeros(1, device="cuda").sum().item() == 0
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 @pytest.mark.parametrize("num_species", [5, 7])
 def test_fused_aev(num_species):
     """
