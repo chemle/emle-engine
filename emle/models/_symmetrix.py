@@ -115,6 +115,11 @@ def _load_ops(shape):
         return
     from torch.utils import cpp_extension as _cpp_extension
 
+    if _cpp_extension.CUDA_HOME is None:
+        raise RuntimeError(
+            "The kernels of Symmetrix need a CUDA toolkit matching PyTorch's: "
+            "set CUDA_HOME to its location."
+        )
     source = _symmetrix_source()
     here = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "_csrc")
     archs = sorted(
