@@ -8,7 +8,7 @@ Changelog
 * `MACEEMLEJoint` can evaluate the MACE of an EMLE-MACE model with the CUDA kernels of [Symmetrix](https://github.com/wcwitt/symmetrix): pass `use_symmetrix=True`. On first use the kernels are compiled from the sources of Symmetrix, and the file Symmetrix needs is extracted from the model into the torch hub cache. The sources are downloaded at a fixed commit (for now of the branch `mace-custom-shapes` of https://github.com/kzinovjev/symmetrix, not upstream) unless `SYMMETRIX_SOURCE` points to a copy of them; Symmetrix need not be installed.
 * Fixed the check of TorchANI's cuAEV breaking the CUDA context, so that no model could be created, for EMLE models whose AEVs use fewer than four species.
 * Fixed `MACEEMLEJoint` failing for inputs of a dtype other than the model's, e.g. a double precision model used through Sire without `gpu_resident`.
-* `MACEEMLEJoint` no longer needs an EMLE model file, and ignores `emle_model`: the per-element polarisability ratios are those of the elements of the MACE model. Before, they were looked up with the species of the EMLE model, which failed or gave the ratios of other elements unless these were the elements of the MACE model in the same order.
+* `MACEEMLEJoint` no longer needs an EMLE model file, and `emle_model` must be `None`: the per-element polarisability ratios are those of the elements of the MACE model. Before, they were looked up with the species of the EMLE model, which failed or gave the ratios of other elements unless these were the elements of the MACE model in the same order.
 
 [2.2.1](https://github.com/chemle/emle-engine/compare/v2.2.0...v2.2.1) - Dec 2026
 -----------------------------------------------------------------------------

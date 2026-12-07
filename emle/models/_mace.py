@@ -879,8 +879,8 @@ class MACEEMLEJoint(_torch.nn.Module):
         ----------
 
         emle_model: str
-            Unused: every parameter of the EMLE model comes from the MACE
-            model.
+            Must be None: every parameter of the EMLE model comes from the
+            MACE model.
 
         emle_method: str
             The desired embedding method. Options are:
@@ -993,11 +993,17 @@ class MACEEMLEJoint(_torch.nn.Module):
             raise TypeError("'dense_graph' must be of type 'bool'")
         self._dense_graph = dense_graph
 
+        if emle_model is not None:
+            raise ValueError(
+                "'emle_model' must be None: every parameter of the EMLE model "
+                "comes from the MACE model"
+            )
+
         # Create an instance of the EMLE model.
         # a_Thole, k_Z and k_alpha come from the MACE model, so EMLE is fixed.
         # Hence placeholders for the parameters that EMLE reads from a file.
         self._emle = _EMLE(
-            model={
+            _params={
                 "species": [1],
                 "q_core": [1.0],
                 "aev_mask": [True],

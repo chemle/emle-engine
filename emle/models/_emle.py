@@ -62,6 +62,7 @@ class EMLE(_torch.nn.Module):
         create_aev_calculator=True,
         dense_aev=False,
         use_fused_ops=False,
+        _params=None,
     ):
         """
         Constructor.
@@ -190,7 +191,7 @@ class EMLE(_torch.nn.Module):
             raise TypeError("'switch_width' must be of type 'float'")
         self.set_cutoff(cutoff, switch_width)
 
-        if isinstance(model, dict):
+        if _params is not None:
             # The parameters themselves: from MACEEMLEJoint, which has no file.
             self._model = None
         elif model is not None:
@@ -244,11 +245,7 @@ class EMLE(_torch.nn.Module):
 
         # Load the model parameters.
         try:
-            params = (
-                model
-                if isinstance(model, dict)
-                else _scipy_io.loadmat(model, squeeze_me=True)
-            )
+            params = _params or _scipy_io.loadmat(model, squeeze_me=True)
         except:
             raise IOError(f"Unable to load model parameters from: '{model}'")
 
