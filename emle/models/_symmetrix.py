@@ -8,8 +8,8 @@ from the model and kept in the torch hub cache.
 
 The kernels are compiled the first time they are needed, from emle/_csrc and
 the sources of Symmetrix. These are downloaded to the torch hub cache, at the
-commit _SYMMETRIX_COMMIT, unless the environment variable SYMMETRIX_SOURCE
-points to a copy of them. The kernels support non-periodic configurations of
+commit _SYMMETRIX_COMMIT and checked against their SHA-256, unless the
+environment variable SYMMETRIX_SOURCE points to a copy of them. The kernels support non-periodic configurations of
 real atoms (no padding), every pair of which is a candidate neighbour.
 """
 
@@ -19,6 +19,7 @@ import copy as _copy
 import glob as _glob
 import hashlib as _hashlib
 import importlib.util as _importlib
+import io as _io
 import json as _json
 import os as _os
 import tempfile as _tempfile
@@ -33,7 +34,9 @@ from typing import Dict, List, Optional
 # mace-custom-shapes of a fork.
 _SYMMETRIX = "https://github.com/kzinovjev/symmetrix"
 _SYMMETRIX_COMMIT = "b69a2d4ef7bd59b6ecac431215783ab55bfc7e3b"
+_SYMMETRIX_SHA256 = "1ed54ef6bd53039a6b285be58445ae475a5a4c639c16214be7d6b740c9229982"
 _JSON_COMMIT = "55f93686c01528224f448c19128836e7df245f72"
+_JSON_SHA256 = "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"
 
 _loaded = None
 
@@ -57,21 +60,29 @@ def _symmetrix_source():
             f"https://raw.githubusercontent.com/nlohmann/json/{_JSON_COMMIT}/"
             "single_include/nlohmann/json.hpp",
         )
+
+        def download(url, sha256):
+            with _request.urlopen(url, timeout=30) as response:
+                data = response.read()
+            if _hashlib.sha256(data).hexdigest() != sha256:
+                raise RuntimeError(f"{url} does not have the SHA-256 {sha256}")
+            return data
+
         try:
             # Under other names first: other processes may be doing the same.
             if not _os.path.isdir(source):
                 _os.makedirs(directory, exist_ok=True)
+                data = download(urls[0], _SYMMETRIX_SHA256)
                 with _tempfile.TemporaryDirectory(dir=directory) as tmp:
-                    with _request.urlopen(urls[0], timeout=30) as response:
-                        with _tarfile.open(fileobj=response, mode="r|gz") as tar:
-                            tar.extractall(tmp, filter="data")
+                    with _tarfile.open(fileobj=_io.BytesIO(data)) as tar:
+                        tar.extractall(tmp, filter="data")
                     if not _os.path.isdir(source):
                         _os.rename(_os.path.join(tmp, _os.listdir(tmp)[0]), source)
             if not _os.path.isfile(json):
                 _os.makedirs(_os.path.dirname(json), exist_ok=True)
-                with _request.urlopen(urls[1], timeout=30) as response:
-                    with open(f"{json}.{_os.getpid()}", "wb") as f:
-                        f.write(response.read())
+                data = download(urls[1], _JSON_SHA256)
+                with open(f"{json}.{_os.getpid()}", "wb") as f:
+                    f.write(data)
                 _os.replace(f"{json}.{_os.getpid()}", json)
         except OSError as e:
             raise RuntimeError(

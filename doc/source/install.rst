@@ -115,6 +115,10 @@ The ``use_symmetrix=True`` option of ``MACEEMLEJoint`` compiles its kernels in
 the same way, and also needs the headers of cuBLAS (``libcublas-dev`` on
 ``conda-forge``) and, the first time, internet access to download the sources
 of Symmetrix; without it, the error message says which files to put where.
+For now these are the sources of the branch ``mace-custom-shapes`` of
+https://github.com/kzinovjev/symmetrix at a fixed commit, checked against
+their SHA-256, since upstream Symmetrix can't yet keep the equivariant
+features that the EMLE-MACE models need.
 
 To compile them when installing ``emle-engine`` instead, use:
 
