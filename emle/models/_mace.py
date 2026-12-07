@@ -65,12 +65,15 @@ def _is_energy_emle_mace(model) -> bool:
 
 def _get_mace_state(model) -> dict:
     # Compiled MACE models are ScriptModules, which can't be pickled, so
-    # serialise them to bytes with torch.jit.save.
+    # serialise them to bytes with torch.jit.save. Symmetrix models can be.
     state = model.__dict__.copy()
     modules = model._modules.copy()
     del modules["_mace"]
     mace_models = []
     for mace in modules.pop("_mace_models"):
+        if not isinstance(mace, _torch.jit.ScriptModule):
+            mace_models.append(mace)
+            continue
         buffer = _io.BytesIO()
         _torch.jit.save(mace, buffer)
         mace_models.append(buffer.getvalue())
@@ -83,7 +86,10 @@ def _set_mace_state(model, state: dict) -> None:
     mace_models = state.pop("_mace_model_bytes")
     _torch.nn.Module.__setstate__(model, state)
     model._mace_models = _torch.nn.ModuleList(
-        [_torch.jit.load(_io.BytesIO(b)) for b in mace_models]
+        [
+            _torch.jit.load(_io.BytesIO(b)) if isinstance(b, bytes) else b
+            for b in mace_models
+        ]
     )
     model._mace = model._mace_models[0]
 

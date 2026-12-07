@@ -1,5 +1,6 @@
 import io
 import os
+import pickle
 
 import numpy
 import pytest
@@ -2104,6 +2105,37 @@ def test_mace_symmetrix_interleaved(
     first(z, q, x * 1.05, y)
     with pytest.raises(RuntimeError, match="called again"):
         torch.autograd.grad(energy.sum(), x)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+def test_mace_symmetrix_pickle(
+    symmetrix_mace_file, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that a pickled Symmetrix model gives the energies and gradients of
+    the model.
+    """
+    device = torch.device("cuda")
+    model = MACEEMLEJoint(
+        mace_model=symmetrix_mace_file,
+        use_symmetrix=True,
+        dense_graph=True,
+        device=device,
+        dtype=torch.float64,
+    )
+    z = atomic_numbers.to(device)
+    q = charges_mm.to(device).double()
+    x = xyz_qm.detach().to(device).double().requires_grad_(True)
+    y = xyz_mm.detach().to(device).double()
+
+    def step(model):
+        energy = model(z, q, x, y)
+        return energy, torch.autograd.grad(energy.sum(), x)[0]
+
+    expected = step(model)
+    for a, b in zip(step(pickle.loads(pickle.dumps(model))), expected):
+        assert torch.allclose(a, b, rtol=1e-8, atol=1e-10)
 
 
 @pytest.mark.parametrize("method", ["electrostatic", "mechanical", "nonpol"])

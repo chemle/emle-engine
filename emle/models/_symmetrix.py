@@ -397,6 +397,14 @@ def _extracted(model):
     return path
 
 
+def _unpickle(state):
+    _load_ops(state["_shape"])
+    model = SymmetrixEMLEMACE.__new__(SymmetrixEMLEMACE)
+    model.__setstate__(state)
+    model._backbones = _torch.classes.emle_symmetrix.Backbones(state["_file"])
+    return model
+
+
 class SymmetrixEMLEMACE(_torch.nn.Module):
     """
     Stand-in for an EnergyEMLEMACE model: the features of the two layers come
@@ -412,15 +420,15 @@ class SymmetrixEMLEMACE(_torch.nn.Module):
         C = js["num_channels"]
         # Compile the kernels of Symmetrix for the shape of this model.
         CN = js.get("num_channels_node", C)
-        _load_ops(f"{C},{js['L_max']},{CN},false,{emle['L_out']}")
+        self._shape = f"{C},{js['L_max']},{CN},false,{emle['L_out']}"
+        _load_ops(self._shape)
         num_out: List[int] = emle["num_out"]
         if any(n != 1 for n in num_out[1:]):
             raise ValueError("Expected one output channel for each L > 0")
 
+        self._file = _os.path.abspath(file)
         # Its own backbones: they keep the intermediates of the last call.
-        self._backbones = _torch.classes.emle_symmetrix.Backbones(
-            _os.path.abspath(file)
-        )
+        self._backbones = _torch.classes.emle_symmetrix.Backbones(self._file)
         self._L: int = emle["L_out"]
         self.max_static_L: int = emle["L_out"]
         self._num_hidden: List[int] = emle["readout_2_num_hidden"]
@@ -483,6 +491,13 @@ class SymmetrixEMLEMACE(_torch.nn.Module):
         buffer("_q_core_fixed", [0.0] * T if fixed is None else fixed)
         k_cap = emle["k_alpha_cap"]
         self._k_alpha_cap: List[float] = [] if k_cap is None else k_cap
+
+    def __reduce__(self):
+        # Not __getstate__, which TorchScript would compile. A copy gets its
+        # own backbones, once the kernels are loaded.
+        state = self.__dict__.copy()
+        del state["_backbones"]
+        return _unpickle, (state,)
 
     def _capped(self, x: Tensor, name: str, cap: Tensor, types: Tensor) -> Tensor:
         if not self._has_cap[name]:
