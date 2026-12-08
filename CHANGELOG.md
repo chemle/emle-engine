@@ -7,6 +7,7 @@ Changelog
 * Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
 * Fixed `ANI2xEMLE` giving wrong embedding energies for EMLE models whose AEVs don't use the 7 species of ANI2x, e.g. custom models trained on fewer elements. The ANI2x AEVs are now mapped to the feature layout of the model, and models that ANI2x AEVs can't represent are rejected. Standalone `EMLE` now also uses the `zid_map` of the model when computing AEVs [#136](https://github.com/chemle/emle-engine/pull/136).
 * Fixed `ANI2xEMLE.float()` replacing a user-supplied `ani2x_model` with the default ANI2x model [#138](https://github.com/chemle/emle-engine/pull/138).
+* Fixed `MACEEMLE` and `MACEEMLEJoint` with `dense_graph=True` failing to be captured in a CUDA graph when called with no MM atoms (the in vacuo energy only). The zero static and induced energies were made by copying from the CPU, which CUDA graphs don't allow [#139](https://github.com/chemle/emle-engine/pull/139).
 
 [2.2.1](https://github.com/chemle/emle-engine/compare/v2.2.0...v2.2.1) - Dec 2026
 -----------------------------------------------------------------------------
