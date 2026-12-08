@@ -97,8 +97,10 @@ multipoles of the central copy come from the Cartesian interaction tensors
 
 Implementation
 --------------
-Plain PyTorch, so that the model can be scripted. Forces on the MM atoms
-(through the spreading) and on the QM atoms come from autograd. The shapes
+Plain PyTorch, so that the model can be scripted, except that the MM charges
+can optionally be spread on the grid by a fused operator (emle::pme_spread,
+with 'use_fused_ops'). Forces on the MM atoms (through the spreading) and on
+the QM atoms come from autograd. The shapes
 depend only on the grid and on the number of MM atoms in the near part (its
 capacity), so the whole calculation can be captured in a CUDA graph. Both
 are set on the first call. Whenever a host sync is allowed (outside graph
@@ -281,7 +283,14 @@ class PMEElectrostatics(_torch.nn.Module):
     of the QM multipoles) at the QM atoms, by particle mesh Ewald.
     """
 
-    __constants__ = ["_order", "_cutoff", "_beta", "_headroom", "_all_mm_atoms"]
+    __constants__ = [
+        "_order",
+        "_cutoff",
+        "_beta",
+        "_headroom",
+        "_all_mm_atoms",
+        "_use_fused_ops",
+    ]
 
     def __init__(
         self,
@@ -290,6 +299,7 @@ class PMEElectrostatics(_torch.nn.Module):
         spacing: float = 0.0,
         tolerance: float = 2e-5,
         headroom: float = 2.0,
+        use_fused_ops: bool = False,
     ):
         """
         Constructor.
@@ -317,6 +327,12 @@ class PMEElectrostatics(_torch.nn.Module):
             the nearest to the QM region, so that shapes are static: this
             factor times the number within the cutoff when it is set, or all
             of them if there are at most _ALL_MM_ATOMS.
+
+        use_fused_ops: bool
+            Whether to spread the MM charges on the grid, and gather the
+            forces on them back, with the fused operator emle::pme_spread
+            (see emle._ops), which must be loaded. It is not used when the
+            cell needs a gradient.
         """
         super().__init__()
         if order < 4:
@@ -326,6 +342,7 @@ class PMEElectrostatics(_torch.nn.Module):
         self._beta = _math.sqrt(-_math.log(2.0 * tolerance)) / self._cutoff
         self._headroom = float(headroom)
         self._all_mm_atoms = _ALL_MM_ATOMS
+        self._use_fused_ops = use_fused_ops
         if spacing <= 0.0:
             # OpenMM: K = 2 beta L / (3 tol^(1/5))
             spacing = 3.0 * tolerance**0.2 / (2.0 * self._beta)
@@ -1020,6 +1037,26 @@ class PMEElectrostatics(_torch.nn.Module):
         Z = M[:, :, 2].index_select(2, orders[2])
         return flat, X, Y, Z
 
+    def _spread(self, xyz: Tensor, charges: Tensor, inv_cell: Tensor) -> Tensor:
+        """
+        The point charges spread on the grid, Q(g) = sum_m q_m M_p(u_m - g),
+        flattened (N_BATCH * K0 * K1 * K2), with the fused operator if it is
+        enabled and the cell needs no gradient.
+        """
+        if self._use_fused_ops and not inv_cell.requires_grad:
+            Q = _torch.ops.emle.pme_spread(
+                xyz, charges, inv_cell, self._grid, self._order
+            )
+            return Q.flatten()
+        index, X, Y, Z = self._stencil(xyz, inv_cell, 1)
+        qX = charges.unsqueeze(-1) * X[:, :, 0]
+        values = (qX[..., :, None] * Y[:, :, 0, None, :])[..., None] * Z[
+            :, :, 0, None, None, :
+        ]
+        size = xyz.shape[0] * self._grid[0] * self._grid[1] * self._grid[2]
+        Q = _torch.zeros(size, dtype=xyz.dtype, device=xyz.device)
+        return Q.index_add(0, index.flatten(), values.flatten())
+
     def _far(
         self,
         xyz_qm: Tensor,
@@ -1054,15 +1091,12 @@ class PMEElectrostatics(_torch.nn.Module):
             X[..., :, None, None] * Y[..., None, :, None] * Z[..., None, None, :]
         )
 
-        # Spread the MM charges, Q(g) = sum_m q_m M_p(u_m - g), with the
-        # charges in the x factor.
-        index_mm, X, Y, Z = self._stencil(xyz_mm, inv_cell, 1)
-        qX = charges_mm.unsqueeze(-1) * X[:, :, 0]
-        values = (qX[..., :, None] * Y[:, :, 0, None, :])[..., None] * Z[
-            :, :, 0, None, None, :
-        ]
-        Q = _torch.zeros(n_channels * size, dtype=dtype, device=device)
-        Q = Q.index_add(0, index_mm.flatten(), values.flatten())
+        # The grids of the MM charges, then of the QM images and of the
+        # charges at the QM atoms, spread with offsets into one flat tensor.
+        Q = self._spread(xyz_mm, charges_mm, inv_cell)
+        if n_channels > 1:
+            zeros = _torch.zeros((n_channels - 1) * size, dtype=dtype, device=device)
+            Q = _torch.cat([Q, zeros])
 
         if images:
             assert qm_charges is not None

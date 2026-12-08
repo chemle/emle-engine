@@ -529,15 +529,84 @@ def test_pme_order_quadrupoles():
         model(*inputs, cell=cell, external_params=params)
 
 
+def _require_fused_ops(device):
+    """Build the fused operators, and skip if the CUDA kernels are needed but
+    there is no CUDA toolkit."""
+    from emle._ops import load_ops
+
+    if not load_ops() and device == "cuda":
+        pytest.skip("fused CUDA operators need a CUDA toolkit")
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires CUDA"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+def test_pme_fused_ops(device, dtype):
+    """
+    With the fused operators, which spread the MM charges on the grid, the
+    energies and forces of a scripted model are those without, in a
+    triclinic cell, with the QM images, mm_charges_qm and a batch of two.
+    """
+    _require_fused_ops(device)
+    z, q_mm, xyz_qm, xyz_mm = _inputs(dtype)
+    cell = torch.tensor(
+        [[30.0, 0.0, 0.0], [9.0, 29.0, 0.0], [-8.0, 7.0, 31.0]], dtype=dtype
+    )
+    q_qm = torch.linspace(-0.3, 0.2, len(z), dtype=dtype)
+    inputs = [z, q_mm, xyz_qm, xyz_mm, cell, q_qm]
+    z, q_mm, xyz_qm, xyz_mm, cell, q_qm = [
+        torch.stack([x, x]).to(device) for x in inputs
+    ]
+    xyz_mm[1] += 0.5
+    results = []
+    for fused in [False, True]:
+        model = EMLE(
+            device=torch.device(device),
+            dtype=dtype,
+            electrostatics="pme",
+            pme_cutoff=9.0,
+            qm_images=True,
+            use_fused_ops=fused,
+        )
+        if fused:
+            model = torch.jit.script(model)
+        xq = xyz_qm.clone().requires_grad_()
+        xm = xyz_mm.clone().requires_grad_()
+        E = model(z, q_mm, xq, xm, cell=cell, mm_charges_qm=q_qm)
+        results.append((E,) + torch.autograd.grad(E.sum(), (xq, xm)))
+    rtol = 1e-10 if dtype == torch.float64 else 1e-4
+    for a, b in zip(*results):
+        assert torch.allclose(a, b, rtol=rtol, atol=rtol * b.abs().max().item())
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-def test_pme_cuda_graph():
+@pytest.mark.parametrize("use_fused_ops", [False, True])
+def test_pme_cuda_graph(use_fused_ops):
     """The energy and forces captured in a CUDA graph, replayed for new
     positions, are those of the eager model, and replayed for a cell that
     has become too small, NaN."""
+    if use_fused_ops:
+        _require_fused_ops("cuda")
     device = torch.device("cuda")
     z, q_mm, xyz_qm, xyz_mm = [x.to(device) for x in _inputs(torch.float32)]
     cell = torch.eye(3, device=device) * 30.0
-    model = EMLE(device=device, dense_aev=True, electrostatics="pme", pme_cutoff=9.0)
+    model = EMLE(
+        device=device,
+        dense_aev=not use_fused_ops,
+        use_fused_ops=use_fused_ops,
+        electrostatics="pme",
+        pme_cutoff=9.0,
+    )
     xq = xyz_qm.clone().requires_grad_()
     xm = xyz_mm.clone().requires_grad_()
 

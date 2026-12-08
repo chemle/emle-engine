@@ -10,6 +10,8 @@
 #include <tuple>
 #include <vector>
 
+#include "pme.h"
+
 namespace {
 
 // ---- QM/MM electrostatics ----
@@ -461,6 +463,72 @@ torch::Tensor aev_bwd_cuda(const torch::Tensor& species_in, const torch::Tensor&
 }
 
 
+// ---- PME charge spreading (see pme.h) ----
+
+struct PMEGrid {
+  int64_t K[3];
+};
+
+// One thread per charge, adding its p^3 contributions atomically.
+template <typename T>
+__global__ void pme_spread_kernel(const T* __restrict__ xyz, const T* __restrict__ q, const T* __restrict__ inv,
+                                  int B, int M, PMEGrid grid, int p, T* __restrict__ out) {
+  const int bm = blockIdx.x * blockDim.x + threadIdx.x;
+  if (bm >= B * M) return;
+  const int b = bm / M;
+  emle_pme::spread(xyz + bm * 3, q[bm], inv + b * 9, grid.K, p, out + b * (grid.K[0] * grid.K[1] * grid.K[2]),
+                   [](T* g, T v) { atomicAdd(g, v); });
+}
+
+// One thread per charge, gathering the gradient of the grid.
+template <typename T>
+__global__ void pme_spread_bwd_kernel(const T* __restrict__ xyz, const T* __restrict__ q,
+                                      const T* __restrict__ inv, const T* __restrict__ grad, int B, int M,
+                                      PMEGrid grid, int p, T* __restrict__ g_xyz, T* __restrict__ g_q) {
+  const int bm = blockIdx.x * blockDim.x + threadIdx.x;
+  if (bm >= B * M) return;
+  const int b = bm / M;
+  emle_pme::gather(xyz + bm * 3, q[bm], inv + b * 9, grid.K, p, grad + b * (grid.K[0] * grid.K[1] * grid.K[2]),
+                   g_xyz + bm * 3, g_q + bm);
+}
+
+torch::Tensor pme_spread_cuda(const torch::Tensor& xyz_in, const torch::Tensor& q_in, const torch::Tensor& inv_in,
+                              c10::IntArrayRef grid, int64_t order) {
+  const c10::cuda::CUDAGuard guard(xyz_in.device());
+  auto xyz = xyz_in.contiguous(), q = q_in.contiguous(), inv = inv_in.contiguous();
+  const int B = xyz.size(0), M = xyz.size(1);
+  const PMEGrid g{{grid[0], grid[1], grid[2]}};
+  auto out = torch::zeros({B, grid[0], grid[1], grid[2]}, xyz.options());
+  if (B * M == 0) return out;
+  AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "pme_spread_cuda", [&] {
+    pme_spread_kernel<scalar_t><<<(B * M + THREADS - 1) / THREADS, THREADS, 0, c10::cuda::getCurrentCUDAStream()>>>(
+        xyz.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), inv.data_ptr<scalar_t>(), B, M, g,
+        static_cast<int>(order), out.data_ptr<scalar_t>());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+  });
+  return out;
+}
+
+std::tuple<torch::Tensor, torch::Tensor> pme_spread_bwd_cuda(const torch::Tensor& xyz_in, const torch::Tensor& q_in,
+                                                             const torch::Tensor& inv_in,
+                                                             const torch::Tensor& grad_in, c10::IntArrayRef grid,
+                                                             int64_t order) {
+  const c10::cuda::CUDAGuard guard(xyz_in.device());
+  auto xyz = xyz_in.contiguous(), q = q_in.contiguous(), inv = inv_in.contiguous(), grad = grad_in.contiguous();
+  const int B = xyz.size(0), M = xyz.size(1);
+  const PMEGrid g{{grid[0], grid[1], grid[2]}};
+  auto g_xyz = torch::empty_like(xyz), g_q = torch::empty_like(q);
+  if (B * M == 0) return {g_xyz, g_q};
+  AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "pme_spread_bwd_cuda", [&] {
+    pme_spread_bwd_kernel<scalar_t>
+        <<<(B * M + THREADS - 1) / THREADS, THREADS, 0, c10::cuda::getCurrentCUDAStream()>>>(
+            xyz.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), inv.data_ptr<scalar_t>(), grad.data_ptr<scalar_t>(),
+            B, M, g, static_cast<int>(order), g_xyz.data_ptr<scalar_t>(), g_q.data_ptr<scalar_t>());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+  });
+  return {g_xyz, g_q};
+}
+
 }  // namespace
 
 TORCH_LIBRARY_IMPL(emle, CUDA, m) {
@@ -468,4 +536,6 @@ TORCH_LIBRARY_IMPL(emle, CUDA, m) {
   m.impl("electrostatics_bwd", &electrostatics_bwd_cuda);
   m.impl("aev_fwd", &aev_fwd_cuda);
   m.impl("aev_bwd", &aev_bwd_cuda);
+  m.impl("pme_spread_fwd", &pme_spread_cuda);
+  m.impl("pme_spread_bwd", &pme_spread_bwd_cuda);
 }

@@ -19,12 +19,19 @@
 // never stored.
 //
 // emle::aev(species, xyz, ..., num_species) -> (B, N, n_aev) TorchANI-style AEVs (CUDA).
+//
+// emle::pme_spread(xyz, q, inv_cell, grid, order) -> (B, K0, K1, K2)
+// spreads the charges q (B, M) at xyz (B, M, 3) on the PME grid (see pme.h).
+// Its backward gathers the gradient of the grid back to the positions and
+// the charges (not to the cell).
 #include <torch/extension.h>
 #include <torch/library.h>
 #include <torch/autograd.h>
 #include <ATen/Parallel.h>
 #include <cmath>
 #include <vector>
+
+#include "pme.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -202,6 +209,95 @@ std::tuple<Tensor, Tensor, Tensor, Tensor, Tensor, Tensor> electrostatics_bwd_cp
   return {g_xq, g_xm, g_q, g_s, g_qc, g_qv};
 }
 
+// ---- PME charge spreading (see pme.h) ----
+
+void check_pme_spread(const Tensor& xyz, c10::IntArrayRef grid, int64_t order) {
+  TORCH_CHECK(xyz.dim() == 3 && xyz.size(2) == 3, "emle::pme_spread: xyz must be (B, M, 3)");
+  TORCH_CHECK(grid.size() == 3, "emle::pme_spread: the grid must have 3 sizes");
+  TORCH_CHECK(order >= 2 && order <= emle_pme::MAX_ORDER, "emle::pme_spread: unsupported order ", order);
+}
+
+Tensor pme_spread_cpu(const Tensor& xyz_, const Tensor& q_, const Tensor& inv_, c10::IntArrayRef grid,
+                      int64_t order) {
+  check_pme_spread(xyz_, grid, order);
+  auto xyz = xyz_.contiguous(), q = q_.contiguous(), inv = inv_.contiguous();
+  const int64_t B = xyz.size(0), M = xyz.size(1), K[3] = {grid[0], grid[1], grid[2]};
+  auto out = torch::zeros({B, K[0], K[1], K[2]}, xyz.options());
+  AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "pme_spread_cpu", [&] {
+    const scalar_t *X = xyz.data_ptr<scalar_t>(), *Q = q.data_ptr<scalar_t>(), *I = inv.data_ptr<scalar_t>();
+    scalar_t* G = out.data_ptr<scalar_t>();
+    // Each batch element writes to its own grid.
+    at::parallel_for(0, B, 1, [&](int64_t begin, int64_t end) {
+      for (int64_t b = begin; b < end; ++b)
+        for (int64_t m = 0; m < M; ++m)
+          emle_pme::spread(X + (b * M + m) * 3, Q[b * M + m], I + b * 9, K, order, G + b * K[0] * K[1] * K[2],
+                           [](scalar_t* g, scalar_t v) { *g += v; });
+    });
+  });
+  return out;
+}
+
+std::tuple<Tensor, Tensor> pme_spread_bwd_cpu(const Tensor& xyz_, const Tensor& q_, const Tensor& inv_,
+                                              const Tensor& grad_, c10::IntArrayRef grid, int64_t order) {
+  check_pme_spread(xyz_, grid, order);
+  auto xyz = xyz_.contiguous(), q = q_.contiguous(), inv = inv_.contiguous(), grad = grad_.contiguous();
+  const int64_t B = xyz.size(0), M = xyz.size(1), K[3] = {grid[0], grid[1], grid[2]};
+  auto g_xyz = torch::empty_like(xyz), g_q = torch::empty_like(q);
+  AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "pme_spread_bwd_cpu", [&] {
+    const scalar_t *X = xyz.data_ptr<scalar_t>(), *Q = q.data_ptr<scalar_t>(), *I = inv.data_ptr<scalar_t>();
+    const scalar_t* G = grad.data_ptr<scalar_t>();
+    scalar_t *GX = g_xyz.data_ptr<scalar_t>(), *GQ = g_q.data_ptr<scalar_t>();
+    at::parallel_for(0, B * M, 64, [&](int64_t begin, int64_t end) {
+      for (int64_t bm = begin; bm < end; ++bm) {
+        const int64_t b = bm / M;
+        emle_pme::gather(X + bm * 3, Q[bm], I + b * 9, K, order, G + b * K[0] * K[1] * K[2], GX + bm * 3, GQ + bm);
+      }
+    });
+  });
+  return {g_xyz, g_q};
+}
+
+class PMESpreadFunction : public torch::autograd::Function<PMESpreadFunction> {
+ public:
+  static tensor_list forward(AutogradContext* ctx, Tensor xyz, Tensor q, Tensor inv_cell, std::vector<int64_t> grid,
+                             int64_t order) {
+    static auto op = c10::Dispatcher::singleton()
+                         .findSchemaOrThrow("emle::pme_spread_fwd", "")
+                         .typed<Tensor(const Tensor&, const Tensor&, const Tensor&, c10::IntArrayRef, int64_t)>();
+    at::AutoDispatchBelowADInplaceOrView guard;
+    auto out = op.call(xyz, q, inv_cell, grid, order);
+    ctx->save_for_backward({xyz, q, inv_cell});
+    ctx->saved_data["grid"] = grid;
+    ctx->saved_data["order"] = order;
+    return {out};
+  }
+
+  static tensor_list backward(AutogradContext* ctx, tensor_list g) {
+    TORCH_CHECK(!torch::GradMode::is_enabled(), "The fused EMLE operators do not support double backward");
+    static auto op = c10::Dispatcher::singleton()
+                         .findSchemaOrThrow("emle::pme_spread_bwd", "")
+                         .typed<std::tuple<Tensor, Tensor>(const Tensor&, const Tensor&, const Tensor&,
+                                                           const Tensor&, c10::IntArrayRef, int64_t)>();
+    auto v = ctx->get_saved_variables();
+    auto grid = ctx->saved_data["grid"].toIntVector();
+    auto r = op.call(v[0], v[1], v[2], g[0], grid, ctx->saved_data["order"].toInt());
+    return {std::get<0>(r), std::get<1>(r), Tensor(), Tensor(), Tensor()};
+  }
+};
+
+Tensor pme_spread_autograd(const Tensor& xyz, const Tensor& q, const Tensor& inv_cell, c10::IntArrayRef grid,
+                           int64_t order) {
+  return PMESpreadFunction::apply(xyz, q, inv_cell, grid.vec(), order)[0];
+}
+
+Tensor pme_spread_no_autograd(const Tensor& xyz, const Tensor& q, const Tensor& inv_cell, c10::IntArrayRef grid,
+                              int64_t order) {
+  static auto op = c10::Dispatcher::singleton()
+                       .findSchemaOrThrow("emle::pme_spread_fwd", "")
+                       .typed<Tensor(const Tensor&, const Tensor&, const Tensor&, c10::IntArrayRef, int64_t)>();
+  return op.call(xyz, q, inv_cell, grid, order);
+}
+
 // Autograd wrappers: the forward and backward kernels are separate operators
 // (dispatched to the CPU or CUDA implementation).
 class ElectrostaticsFunction : public torch::autograd::Function<ElectrostaticsFunction> {
@@ -320,17 +416,25 @@ TORCH_LIBRARY(emle, m) {
         " float eta_r, float rc_r, float eta_a, float zeta, float rc_a, int num_species=7) -> Tensor");
   m.def("aev(Tensor species, Tensor xyz, float[] shf_r, float[] shf_a, float[] shf_z, float eta_r, float rc_r,"
         " float eta_a, float zeta, float rc_a, int num_species=7) -> Tensor");
+  m.def("pme_spread_fwd(Tensor xyz, Tensor q, Tensor inv_cell, int[] grid, int order) -> Tensor");
+  m.def("pme_spread_bwd(Tensor xyz, Tensor q, Tensor inv_cell, Tensor grad, int[] grid, int order)"
+        " -> (Tensor, Tensor)");
+  m.def("pme_spread(Tensor xyz, Tensor q, Tensor inv_cell, int[] grid, int order) -> Tensor");
 }
 
 TORCH_LIBRARY_IMPL(emle, CPU, m) {
   m.impl("electrostatics_fwd", &electrostatics_fwd_cpu);
   m.impl("electrostatics_bwd", &electrostatics_bwd_cpu);
   m.impl("electrostatics", &electrostatics_no_autograd);
+  m.impl("pme_spread_fwd", &pme_spread_cpu);
+  m.impl("pme_spread_bwd", &pme_spread_bwd_cpu);
+  m.impl("pme_spread", &pme_spread_no_autograd);
 }
 
 TORCH_LIBRARY_IMPL(emle, Autograd, m) {
   m.impl("electrostatics", &electrostatics_autograd);
   m.impl("aev", &aev_autograd);
+  m.impl("pme_spread", &pme_spread_autograd);
 }
 
 
@@ -338,6 +442,7 @@ TORCH_LIBRARY_IMPL(emle, Autograd, m) {
 TORCH_LIBRARY_IMPL(emle, CUDA, m) {
   m.impl("electrostatics", &electrostatics_no_autograd);
   m.impl("aev", &aev_no_autograd);
+  m.impl("pme_spread", &pme_spread_no_autograd);
 }
 
 // Python module, so that an ahead-of-time build (setup.py) can be imported as

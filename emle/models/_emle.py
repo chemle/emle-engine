@@ -199,7 +199,8 @@ class EMLE(_torch.nn.Module):
 
         use_fused_ops: bool
             Whether to use the fused C++/CUDA operators (see emle._ops) for the
-            QM/MM electrostatics and, on CUDA devices, the AEVs. They give the
+            QM/MM electrostatics (with "pme", for spreading the MM charges on
+            the grid) and, on CUDA devices, the AEVs. They give the
             same results (and finite gradients for zero-padded batches), are
             several times faster, use much less memory and can be captured in
             a CUDA graph. They are compiled on first use, which requires a C++
@@ -397,6 +398,7 @@ class EMLE(_torch.nn.Module):
                 order=pme_order,
                 spacing=0.0 if pme_spacing is None else pme_spacing * ANGSTROM_TO_BOHR,
                 tolerance=pme_tolerance,
+                use_fused_ops=use_fused_ops,
             ).to(device)
         else:
             self._pme = None

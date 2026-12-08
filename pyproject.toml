@@ -67,7 +67,7 @@ script-files = [
 ]
 
 [tool.setuptools.package-data]
-emle = ["_csrc/*.cpp", "_csrc/*.cu"]
+emle = ["_csrc/*.cpp", "_csrc/*.cu", "_csrc/*.h"]
 
 [tool.setuptools.packages.find]
 include = ["emle", "emle.*"]
