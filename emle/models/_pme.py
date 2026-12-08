@@ -134,6 +134,32 @@ from ._utils import _can_sync, _cell_and_inverse, _det
 _ALL_MM_ATOMS = 4096
 
 
+def _replace(old: Tensor, new: Tensor) -> Tensor:
+    """
+    Write a new value of a buffer into its memory if it has the same shape,
+    dtype and device, so that CUDA graphs captured with it stay valid.
+
+    Parameters
+    ----------
+
+    old: torch.Tensor
+        The buffer.
+
+    new: torch.Tensor
+        Its new value.
+
+    Returns
+    -------
+
+    buffer: torch.Tensor
+        'old', holding the values of 'new', or 'new' itself.
+    """
+    if old.shape == new.shape and old.dtype == new.dtype and old.device == new.device:
+        old.copy_(new)
+        return old
+    return new
+
+
 def _fft_size(n: int) -> int:
     """
     The smallest size >= n whose only prime factors are 2, 3, 5 and 7, for
@@ -774,7 +800,9 @@ class PMEElectrostatics(_torch.nn.Module):
     ):
         """
         Set the grid size, its integer wave vectors and the inverse B-spline
-        moduli, 1 / |b(m)|^2.
+        moduli, 1 / |b(m)|^2. Buffers whose shape does not change are
+        updated in place, so that CUDA graphs captured with them (for
+        example by another OpenMM context sharing the model) stay valid.
 
         Parameters
         ----------
@@ -789,7 +817,9 @@ class PMEElectrostatics(_torch.nn.Module):
             The floating point type of the cell.
         """
         self._grid = grid
-        self._grid_size = _torch.tensor(grid, dtype=_torch.long, device=device)
+        self._grid_size = _replace(
+            self._grid_size, _torch.tensor(grid, dtype=_torch.long, device=device)
+        )
 
         # |b(m)|^-2 = |sum_{k=0}^{p-2} M_p(k + 1) exp(2 pi i m k / K)|^2
         dtype = _torch.float64
@@ -820,10 +850,10 @@ class PMEElectrostatics(_torch.nn.Module):
         )
         inverse = 1.0 / b2
         inverse[0, 0, 0] = 0.0  # tin-foil: no k = 0 term
-        self._m0 = m0.view(1, -1, 1, 1).to(cell_dtype)
-        self._m1 = m1.view(1, 1, -1, 1).to(cell_dtype)
-        self._m2 = m2.view(1, 1, 1, -1).to(cell_dtype)
-        self._inverse_moduli = inverse.to(cell_dtype)
+        self._m0 = _replace(self._m0, m0.view(1, -1, 1, 1).to(cell_dtype))
+        self._m1 = _replace(self._m1, m1.view(1, 1, -1, 1).to(cell_dtype))
+        self._m2 = _replace(self._m2, m2.view(1, 1, 1, -1).to(cell_dtype))
+        self._inverse_moduli = _replace(self._inverse_moduli, inverse.to(cell_dtype))
 
     def _kernel(self, inv_cell: Tensor, volume: Tensor) -> Tensor:
         r"""

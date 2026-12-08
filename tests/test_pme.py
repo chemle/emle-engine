@@ -679,9 +679,13 @@ def test_pme_capacity(monkeypatch):
     assert_fresh(model(*inputs, cell=cell))
 
 
+GRID_BUFFERS = ["_grid_size", "_m0", "_m1", "_m2", "_inverse_moduli"]
+
+
 def test_pme_grid():
     """The grid grows when the cell needs a finer one than on the first
-    call, but does not shrink."""
+    call, but does not shrink, and is set in place if its size is
+    unchanged."""
     z, q_mm, xyz_qm, xyz_mm = _inputs()
     kwargs = dict(dtype=torch.float64, electrostatics="pme", pme_cutoff=6.0)
     inputs = (z, q_mm, xyz_qm, xyz_mm)
@@ -702,6 +706,15 @@ def test_pme_grid():
 
     model.reset_pme()
     assert torch.allclose(model(*inputs, cell=small), E_small, rtol=1e-10, atol=0.0)
+
+    # A grid of the same size is set in place, so that CUDA graphs captured
+    # with it (for example by another context sharing the model) stay valid.
+    buffers = {name: getattr(model._pme, name).data_ptr() for name in GRID_BUFFERS}
+    model.reset_pme()
+    model(*inputs, cell=small)
+    assert buffers == {
+        name: getattr(model._pme, name).data_ptr() for name in GRID_BUFFERS
+    }
 
 
 def test_pme_reset_scripted():
