@@ -156,7 +156,20 @@ atoms come within ``pme_cutoff`` than the sum holds, or the cell becomes
 too small, ``pme_overflow`` becomes ``True`` and the energies and forces
 NaN, so that a simulation stops instead of going on with wrong forces. Then
 call ``reset_pme()``, run the model once outside the graph and capture it
-again (or use a larger cell or a shorter ``pme_cutoff``). The grid and the
+again (or use a larger cell or a shorter ``pme_cutoff``).
+
+To grow them before that happens, read ``pme_state()`` occasionally, e.g.
+every 100 calls (it needs a host sync). It gives the grid size
+(``grid_a``, ``grid_b``, ``grid_c``), the ``capacity`` of the real-space
+sum, ``max_within``, the most MM atoms within ``pme_cutoff`` on any call
+since the last reset, ``grid_too_coarse``, whether the cell has grown to
+need a finer grid (as under NPT; the energies stay finite but less
+accurate), and ``overflow``. If ``max_within`` nears the capacity, call
+``reset_pme(capacity)`` with a larger one, e.g. 1.25 times ``max_within``,
+and if ``grid_too_coarse`` is set, call ``reset_pme()``; then run the model
+once outside the graph and capture it again. A captured graph is stale if
+the grid or the capacity has changed. A grid of the same size keeps its
+memory, so several graphs can share one model. The grid and the
 number of MM atoms are saved with a scripted model, so also call
 ``reset_pme()`` before using a model for another system, or before saving
 one that has been called.

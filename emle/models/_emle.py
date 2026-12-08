@@ -43,6 +43,14 @@ class _PMEWrapper:
         return self._emle.pme_overflow
 
     @_torch.jit.export
+    def pme_state(self) -> Dict[str, int]:
+        """
+        The PME shapes that a CUDA graph captures, and how close they are to
+        being too small (see EMLE.pme_state).
+        """
+        return self._emle.pme_state()
+
+    @_torch.jit.export
     def reset_pme(self, capacity: int = 0):
         """
         Forget the PME grid and the number of MM atoms in the real-space sum,
@@ -516,10 +524,36 @@ class EMLE(_torch.nn.Module):
         return self._pme is not None and bool(self._pme.overflow)
 
     @_torch.jit.export
+    def pme_state(self) -> Dict[str, int]:
+        """
+        The PME shapes that a CUDA graph captures, and how close they are to
+        being too small, empty without PME (see
+        emle.models._pme.PMEElectrostatics.state). Reading it needs a host
+        sync, so read it occasionally, e.g. every 100 calls: if
+        "max_within" nears "capacity", call reset_pme with a larger
+        capacity, or if "grid_too_coarse" is set, call reset_pme, then run
+        the model once outside the graph and capture it again. A captured
+        graph is stale if the grid or the capacity has changed.
+
+        Returns
+        -------
+
+        state: Dict[str, int]
+            "grid_a", "grid_b", "grid_c", "capacity", "max_within",
+            "grid_too_coarse" and "overflow".
+        """
+        if self._use_pme:
+            assert self._pme is not None
+            return self._pme.state()
+        state: Dict[str, int] = {}
+        return state
+
+    @_torch.jit.export
     def reset_pme(self, capacity: int = 0):
         """
         Forget the PME grid and the number of MM atoms in the real-space sum,
-        so that the next call sets them again, and clear pme_overflow (see
+        so that the next call sets them again, and clear pme_overflow and
+        the records of pme_state (see
         emle.models._pme.PMEElectrostatics.reset).
 
         Parameters

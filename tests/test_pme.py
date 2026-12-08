@@ -703,6 +703,60 @@ def test_pme_capacity(monkeypatch):
     assert_fresh(model(*inputs, cell=cell))
 
 
+def test_pme_state(monkeypatch):
+    """
+    pme_state records, without host syncs, the most MM atoms within the
+    cutoff and whether the cell has needed a finer grid, so that a caller
+    can grow the capacity before it overflows, and reset_pme clears them.
+    """
+    import emle.models._pme as pme_module
+
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    cell = torch.eye(3, dtype=torch.float64) * 30.0
+    kwargs = dict(dtype=torch.float64, electrostatics="pme", pme_cutoff=9.0)
+    inputs = (z, q_mm, xyz_qm, xyz_mm)
+    distance = torch.cdist(xyz_mm, xyz_qm).min(1).values
+    count = int((distance < 9.0).sum())
+    count_50 = int((distance[:50] < 9.0).sum())
+    assert count_50 < count
+
+    # The capacity is set from the number within the cutoff, as for a large
+    # system.
+    monkeypatch.setattr(pme_module, "_ALL_MM_ATOMS", 0)
+    model = EMLE(**kwargs)
+    model(z, q_mm[:50], xyz_qm, xyz_mm[:50], cell=cell)
+    state = model.pme_state()
+    assert [state[key] for key in ["grid_a", "grid_b", "grid_c"]] == model._pme._grid
+    assert state["capacity"] == model._pme._capacity
+    assert state["max_within"] == count_50
+    assert state["grid_too_coarse"] == state["overflow"] == 0
+
+    # Without host syncs, more MM atoms within the cutoff are recorded, and a
+    # caller that sees it grows the capacity.
+    _no_sync(monkeypatch)
+    model(*inputs, cell=cell)
+    state = model.pme_state()
+    assert state["max_within"] == count > state["capacity"]
+    model.reset_pme(math.ceil(1.25 * state["max_within"]))
+    assert model.pme_state()["max_within"] == 0
+    monkeypatch.setattr(pme_module, "_can_sync", lambda x: True)
+    model(*inputs, cell=cell)
+    _no_sync(monkeypatch)
+    model(*inputs, cell=cell)
+    state = model.pme_state()
+    assert state["capacity"] == math.ceil(1.25 * count)
+    assert state["max_within"] == count and state["overflow"] == 0
+
+    # A cell that has grown to need a finer grid is recorded, and the
+    # energies stay finite.
+    E = model(*inputs, cell=torch.eye(3, dtype=torch.float64) * 45.0)
+    state = model.pme_state()
+    assert state["grid_too_coarse"] == 1 and state["overflow"] == 0
+    assert torch.isfinite(E).all()
+    model.reset_pme()
+    assert model.pme_state()["grid_too_coarse"] == 0
+
+
 GRID_BUFFERS = ["_grid_size", "_m0", "_m1", "_m2", "_inverse_moduli"]
 
 
@@ -758,6 +812,7 @@ def test_pme_reset_scripted():
     buffer.seek(0)
     loaded = torch.jit.load(buffer)
     assert loaded._pme._capacity == model._pme._capacity > 0
+    assert loaded.pme_state() == model.pme_state()
     loaded.reset_pme()
     assert loaded._pme._capacity == 0
     assert loaded._pme._grid == [0, 0, 0]
@@ -1012,3 +1067,5 @@ def test_pme_ani2x():
     E_emle_sub = emle(z, q_mm, xyz_qm, xyz_mm, cell=cell, mm_charges_qm=q_qm)
     assert (E - E_sub)[0] == 0.0
     assert torch.allclose((E - E_sub)[1:], E_emle - E_emle_sub, rtol=1e-10, atol=0.0)
+    assert model.pme_state() == emle.pme_state()
+    assert ANI2xEMLE(dtype=torch.float64).pme_state() == {}
