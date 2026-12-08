@@ -809,7 +809,7 @@ class MACEEMLE(_torch.nn.Module):
             # If there are no point charges, return the in vacuo energy and zeros
             # for the static and induced terms.
             if len(xyz_mm[i]) == 0:
-                zero = _torch.tensor(0.0, dtype=xyz_qm.dtype, device=device)
+                zero = _torch.zeros((), dtype=xyz_qm.dtype, device=device)
                 results_E_emle_static[i] = zero
                 results_E_emle_induced[i] = zero
             else:
@@ -1566,7 +1566,7 @@ class MACEEMLEJoint(_torch.nn.Module):
             # If there are no point charges, return the in vacuo energy and zeros
             # for the static and induced terms.
             if len(xyz_mm[i]) == 0:
-                zero = _torch.tensor(0.0, dtype=xyz_qm.dtype, device=device)
+                zero = _torch.zeros((), dtype=xyz_qm.dtype, device=device)
                 results_E_emle_static[i] = zero
                 results_E_emle_induced[i] = zero
             else:

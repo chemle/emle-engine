@@ -1898,15 +1898,28 @@ def test_ani2x_cuda_graph(
 @pytest.mark.parametrize("use_fused_ops", [False, True])
 @pytest.mark.parametrize("preprocess", [False, True])
 @pytest.mark.parametrize("script", [False, True])
+@pytest.mark.parametrize("no_mm", [False, True])
 def test_mace_cuda_graph(
-    joint, use_fused_ops, preprocess, script, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+    joint,
+    use_fused_ops,
+    preprocess,
+    script,
+    no_mm,
+    atomic_numbers,
+    charges_mm,
+    xyz_qm,
+    xyz_mm,
 ):
     """
     Check that MACEEMLE and MACEEMLEJoint models with a dense graph can be
     captured in a CUDA graph, with or without TorchScript, and that replaying
     the graph for new coordinates gives the same energy and forces as the
-    standard model.
+    standard model, including with no MM atoms (the in vacuo energy only).
     """
+    if no_mm:
+        if use_fused_ops or preprocess:
+            pytest.skip("Fused operators and pre-processing only act on MM atoms")
+        charges_mm, xyz_mm = charges_mm[:0], xyz_mm[:0]
     if use_fused_ops:
         _require_fused_ops("cuda")
     device = torch.device("cuda")
@@ -1934,10 +1947,12 @@ def test_mace_cuda_graph(
 
     x = xyz_qm.detach().clone().to(device).requires_grad_(True)
     y = xyz_mm.detach().clone().to(device).requires_grad_(True)
+    # With no MM atoms, the MM positions aren't used.
+    n_inputs = 1 if no_mm else 2
 
     def step():
         energy = model(z, q, x, y, cell, 0, preprocess, preprocess).sum()
-        return (energy,) + torch.autograd.grad(energy, (x, y))
+        return (energy,) + torch.autograd.grad(energy, (x, y)[:n_inputs])
 
     # Warm up on a side stream, as required before capture.
     stream = torch.cuda.Stream()
@@ -1961,7 +1976,7 @@ def test_mace_cuda_graph(
     y_ref = y.detach().clone().requires_grad_(True)
     energy = reference(z, q, x_ref, y_ref, cell, 0, preprocess, preprocess)
     energy = energy.sum()
-    expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref))
+    expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref)[:n_inputs])
     for a, b in zip(outputs, expected):
         assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
 
