@@ -2149,24 +2149,14 @@ def _write_aev_species_model(params, species_index, zid_map, filename):
     scipy.io.savemat(filename, new_params)
 
 
-@pytest.mark.parametrize("dense_aev", [False, True])
-def test_ani2x_aev_species(tmp_path, dense_aev):
+@pytest.fixture(scope="module")
+def aev_species_models(tmp_path_factory):
     """
-    Check that EMLE and ANI2xEMLE give the same embedding energy as the
-    default model for equivalent models with fewer AEV species than ANI2x, and
-    with permuted AEV species, so that the ANI2x AEVs are mapped to the feature
-    layout of the EMLE model and the zid_map of the model is used.
+    Equivalent copies of the default model with 5 AEV species, and with
+    permuted AEV species.
     """
     import scipy.io
     from emle._resources import _fetch_default_model
-
-    dtype = torch.float64
-    device = torch.device("cpu")
-    z = torch.tensor(numpy.load("tests/input/atomic_numbers.npy"))
-    xyz_qm = torch.tensor(numpy.load("tests/input/xyz_qm.npy"), dtype=dtype)
-    xyz_mm = torch.tensor(numpy.load("tests/input/xyz_mm.npy"), dtype=dtype)
-    charges_mm = torch.tensor(numpy.load("tests/input/charges_mm.npy"), dtype=dtype)
-    inputs = (z, charges_mm, xyz_qm, xyz_mm)
 
     params = scipy.io.loadmat(_fetch_default_model(), squeeze_me=True)
     assert int(params["computer_n_species"]) == 7
@@ -2177,13 +2167,34 @@ def test_ani2x_aev_species(tmp_path, dense_aev):
         "five": ([0, 1, 2, 3, 4], [0, 1, 2, 3, 4]),
         "permuted": ([perm.index(k) for k in range(5)], perm),
     }
+    directory = tmp_path_factory.mktemp("aev_species")
+    filenames = []
+    for name, (species_index, zid_map) in models.items():
+        filename = str(directory / f"{name}.mat")
+        _write_aev_species_model(params, species_index, zid_map, filename)
+        filenames.append(filename)
+    return filenames
+
+
+@pytest.mark.parametrize("dense_aev", [False, True])
+def test_ani2x_aev_species(aev_species_models, dense_aev):
+    """
+    Check that EMLE and ANI2xEMLE give the same embedding energy as the
+    default model for equivalent models with fewer AEV species than ANI2x, and
+    with permuted AEV species, so that the ANI2x AEVs are mapped to the feature
+    layout of the EMLE model and the zid_map of the model is used.
+    """
+    dtype = torch.float64
+    device = torch.device("cpu")
+    z = torch.tensor(numpy.load("tests/input/atomic_numbers.npy"))
+    xyz_qm = torch.tensor(numpy.load("tests/input/xyz_qm.npy"), dtype=dtype)
+    xyz_mm = torch.tensor(numpy.load("tests/input/xyz_mm.npy"), dtype=dtype)
+    charges_mm = torch.tensor(numpy.load("tests/input/charges_mm.npy"), dtype=dtype)
+    inputs = (z, charges_mm, xyz_qm, xyz_mm)
 
     with torch.no_grad():
         expected = EMLE(device=device, dtype=dtype)(*inputs)
-        for name, (species_index, zid_map) in models.items():
-            filename = str(tmp_path / f"{name}.mat")
-            _write_aev_species_model(params, species_index, zid_map, filename)
-
+        for filename in aev_species_models:
             energy = EMLE(model=filename, device=device, dtype=dtype)(*inputs)
             assert torch.allclose(energy, expected, rtol=1e-10, atol=1e-12)
 
