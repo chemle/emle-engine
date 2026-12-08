@@ -266,12 +266,12 @@ class EMLEAEVComputer(_torch.nn.Module):
         # Indices that map externally computed AEVs to the feature layout of
         # this computer. Empty if no mapping is needed (see set_external_species).
         self._external_index = _torch.empty(0, dtype=_torch.int64, device=device)
-        self._num_species = num_species
 
         if not isinstance(num_species, int):
             raise TypeError("'num_species' must be of type 'int'")
         if num_species < 1:
             raise ValueError("'num_species' must be greater than 0")
+        self._num_species = num_species
 
         if hypers is not None:
             if not isinstance(hypers, dict):

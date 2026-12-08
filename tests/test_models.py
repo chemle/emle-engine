@@ -2222,3 +2222,21 @@ def test_ani2x_aev_species_mismatch(tmp_path):
 
     with pytest.raises(ValueError, match="AEV mask"):
         ANI2xEMLE(emle_model=filename, device=torch.device("cpu"))
+
+
+def test_ani2x_aev_species_shared(tmp_path):
+    """
+    Check that ANI2xEMLE rejects a model that puts two elements in the same
+    AEV species, since ANI2x keeps each element in its own AEV block.
+    """
+    import scipy.io
+    from emle._resources import _fetch_default_model
+
+    params = scipy.io.loadmat(_fetch_default_model(), squeeze_me=True)
+    params = {k: v for k, v in params.items() if not k.startswith("__")}
+    params["zid_map"] = numpy.array([0, 1, 2, 3, 3, -1])
+    filename = str(tmp_path / "shared.mat")
+    scipy.io.savemat(filename, params)
+
+    with pytest.raises(ValueError, match="same AEV species"):
+        ANI2xEMLE(emle_model=filename, device=torch.device("cpu"))

@@ -423,7 +423,17 @@ class ANI2xEMLE(_torch.nn.Module):
         emle_aev_computer = self._emle._emle_base._emle_aev_computer
         zid_map = emle_aev_computer._zid_map.tolist()
         species_index = [-1] * emle_aev_computer._num_species
-        for i, z in enumerate(self._emle._emle_base._species):
+        species = self._emle._emle_base._species
+        for i, z in enumerate(species):
+            # ANI2x keeps each element in its own AEV block, so it can't
+            # represent a model that puts two species in the same block.
+            for j in range(i):
+                if zid_map[j] == zid_map[i]:
+                    raise ValueError(
+                        f"The EMLE model puts elements {species[j]} and {z} in "
+                        f"the same AEV species ({zid_map[i]}), which ANI2x "
+                        "AEVs can't represent"
+                    )
             if z < len(elem_idx_map):
                 species_index[zid_map[i]] = elem_idx_map[z]
         emle_aev_computer.set_external_species(
