@@ -11,10 +11,12 @@ __all__ = ["MACEEMLE", "MACEEMLEJoint"]
 import io as _io
 import os as _os
 import torch as _torch
+import warnings as _warnings
 
 from typing import Dict, Final, List, Optional, Tuple, Union
 
 from ._emle import EMLE as _EMLE
+from ._emle import _PMEWrapper
 from ._utils import _apply_cutoff, _check_elements, _get_neighbor_pairs
 from ._utils import _STATIC_MULTIPOLES
 from ._utils import _sanitize_alpha_mode, _sanitize_static_multipoles
@@ -195,7 +197,7 @@ def _charge_tensor(
     return charge.reshape(1).to(dtype=dtype, device=device)
 
 
-class MACEEMLE(_torch.nn.Module):
+class MACEEMLE(_PMEWrapper, _torch.nn.Module):
     """
     Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with
     static and induced EMLE energy components.
@@ -209,7 +211,11 @@ class MACEEMLE(_torch.nn.Module):
     _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
-    __jit_unused_properties__ = ["cutoff", "switch_width"]
+    __jit_unused_properties__ = [
+        "cutoff",
+        "switch_width",
+        "pme_overflow",
+    ]
 
     def __init__(
         self,
@@ -224,6 +230,12 @@ class MACEEMLE(_torch.nn.Module):
         dense_graph=False,
         dense_aev=False,
         use_fused_ops=False,
+        electrostatics="cutoff",
+        pme_cutoff=12.0,
+        pme_spacing=None,
+        pme_order=None,
+        pme_tolerance=2e-5,
+        qm_images=False,
         device=None,
         dtype=None,
     ):
@@ -303,6 +315,28 @@ class MACEEMLE(_torch.nn.Module):
             Whether to use the fused C++/CUDA operators (see emle._ops) for the
             EMLE model. See :class:`emle.models.EMLE` for the requirements.
 
+        electrostatics: str
+            How the QM/MM electrostatics are summed: "cutoff" (the default) or
+            "pme", over all periodic images of the MM charges. See
+            :class:`emle.models.EMLE`.
+
+        pme_cutoff: float
+            Real-space cutoff in Angstrom for "pme".
+
+        pme_spacing: float
+            Grid spacing in Angstrom for "pme". If None, it is set from
+            'pme_tolerance'.
+
+        pme_order: int
+            B-spline order for "pme". If None, 4 (see emle.models.EMLE).
+
+        pme_tolerance: float
+            Ewald error tolerance for "pme".
+
+        qm_images: bool
+            With "pme", whether the QM multipoles also interact with the
+            periodic images of the QM region.
+
         device: torch.device
             The device on which to run the model.
 
@@ -348,6 +382,12 @@ class MACEEMLE(_torch.nn.Module):
             switch_width=switch_width,
             dense_aev=dense_aev,
             use_fused_ops=use_fused_ops,
+            electrostatics=electrostatics,
+            pme_cutoff=pme_cutoff,
+            pme_spacing=pme_spacing,
+            pme_order=pme_order,
+            pme_tolerance=pme_tolerance,
+            qm_images=qm_images,
             device=device,
             dtype=dtype,
             create_aev_calculator=True,
@@ -604,6 +644,7 @@ class MACEEMLE(_torch.nn.Module):
         qm_charge: Union[int, Tensor] = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_charges_qm: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the the MACE and static and induced EMLE energy components.
@@ -644,6 +685,12 @@ class MACEEMLE(_torch.nn.Module):
             function. Requires 'cutoff' to have been set when the model was
             created.
 
+        mm_charges_qm: Optional[torch.Tensor] (N_QM_ATOMS,) or (BATCH, N_QM_ATOMS)
+            With electrostatics="pme" only: the MM charges of the QM atoms,
+            whose Coulomb energy with every periodic image of the MM charges
+            is subtracted from the static EMLE energy, for a subtractive
+            embedding (see emle.models.EMLE.forward).
+
         Returns
         -------
 
@@ -664,6 +711,14 @@ class MACEEMLE(_torch.nn.Module):
             charges_mm = charges_mm.unsqueeze(0)
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
+
+        # Check the options, and batch the MM charges of the QM atoms, which
+        # are passed to EMLE one batch element at a time.
+        self._emle._check_pme_options(preprocess, use_switching_function, mm_charges_qm)
+        if mm_charges_qm is not None:
+            if mm_charges_qm.ndim == 1:
+                mm_charges_qm = mm_charges_qm.unsqueeze(0)
+            mm_charges_qm = mm_charges_qm.expand(atomic_numbers.shape[0], -1)
 
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
@@ -823,6 +878,9 @@ class MACEEMLE(_torch.nn.Module):
                     xyz_mm[i : i + 1],
                     cell_i,
                     _batch_charge(qm_charge, i, num_batches),
+                    mm_charges_qm=(
+                        None if mm_charges_qm is None else mm_charges_qm[i : i + 1]
+                    ),
                 )
                 results_E_emle_static[i] = E_emle[0][0]
                 results_E_emle_induced[i] = E_emle[1][0]
@@ -833,7 +891,7 @@ class MACEEMLE(_torch.nn.Module):
         )
 
 
-class MACEEMLEJoint(_torch.nn.Module):
+class MACEEMLEJoint(_PMEWrapper, _torch.nn.Module):
     """
     Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with
     static and induced EMLE energy components from a single MACE EqGNN.
@@ -847,7 +905,11 @@ class MACEEMLEJoint(_torch.nn.Module):
     _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
-    __jit_unused_properties__ = ["cutoff", "switch_width"]
+    __jit_unused_properties__ = [
+        "cutoff",
+        "switch_width",
+        "pme_overflow",
+    ]
 
     def __init__(
         self,
@@ -861,6 +923,13 @@ class MACEEMLEJoint(_torch.nn.Module):
         switch_width=0.2,
         dense_graph=False,
         use_fused_ops=False,
+        electrostatics="cutoff",
+        pme_cutoff=12.0,
+        pme_spacing=None,
+        pme_order=None,
+        pme_tolerance=2e-5,
+        qm_images=False,
+        smeared_multipoles=False,
         device=None,
         dtype=None,
         alpha_mode="fixed",
@@ -945,6 +1014,35 @@ class MACEEMLEJoint(_torch.nn.Module):
             Whether to use the fused C++/CUDA operators (see emle._ops) for the
             EMLE model. See :class:`emle.models.EMLE` for the requirements.
 
+        electrostatics: str
+            How the QM/MM electrostatics are summed: "cutoff" (the default) or
+            "pme", over all periodic images of the MM charges. See
+            :class:`emle.models.EMLE`.
+
+        pme_cutoff: float
+            Real-space cutoff in Angstrom for "pme".
+
+        pme_spacing: float
+            Grid spacing in Angstrom for "pme". If None, it is set from
+            'pme_tolerance'.
+
+        pme_order: int
+            B-spline order for "pme". Forces on static quadrupoles need 5 or
+            more. If None, 5 with static quadrupoles and 4 without. A lower
+            order with quadrupoles gives a warning.
+
+        pme_tolerance: float
+            Ewald error tolerance for "pme".
+
+        qm_images: bool
+            With "pme", whether the QM multipoles also interact with the
+            periodic images of the QM region.
+
+        smeared_multipoles: bool
+            Whether the static dipoles and quadrupoles are smeared over the
+            Slater valence densities, rather than point multipoles. See
+            emle.models.EMLE.
+
         device: torch.device
             The device on which to run the model.
 
@@ -978,22 +1076,6 @@ class MACEEMLEJoint(_torch.nn.Module):
         if not isinstance(dense_graph, bool):
             raise TypeError("'dense_graph' must be of type 'bool'")
         self._dense_graph = dense_graph
-
-        # Create an instance of the EMLE model.
-        # a_Thole, k_Z and k_alpha come from the MACE model, so EMLE is fixed.
-        self._emle = _EMLE(
-            model=emle_model,
-            method=emle_method,
-            alpha_mode="fixed",
-            mm_charges=mm_charges,
-            qm_charge=qm_charge,
-            cutoff=cutoff,
-            switch_width=switch_width,
-            use_fused_ops=use_fused_ops,
-            device=device,
-            dtype=dtype,
-            create_aev_calculator=True,
-        )
 
         if not isinstance(mace_model, (list, tuple)):
             mace_model = (
@@ -1136,6 +1218,49 @@ class MACEEMLEJoint(_torch.nn.Module):
                 "alpha_mode='flexible' requires a MACE model trained with the "
                 "k_alpha head (emle-mace-train --use_flexible_alpha)."
             )
+
+        # The static multipoles are known only now, so EMLE is created last.
+        # Forces on static quadrupoles need continuous third derivatives of
+        # the PME B-splines.
+        if pme_order is None:
+            pme_order = 5 if self.max_static_L >= 2 else 4
+        warn_order = (
+            isinstance(electrostatics, str)
+            and electrostatics.lower().replace(" ", "") == "pme"
+            and self.max_static_L >= 2
+            and isinstance(pme_order, int)
+            and pme_order < 5
+        )
+        if warn_order:
+            _warnings.warn(
+                "Forces on static quadrupoles need 'pme_order' of 5 or more for "
+                f"continuous forces, but it is {pme_order}"
+            )
+
+        # Create an instance of the EMLE model.
+        # a_Thole, k_Z and k_alpha come from the MACE model, so EMLE is fixed.
+        self._emle = _EMLE(
+            model=emle_model,
+            method=emle_method,
+            alpha_mode="fixed",
+            mm_charges=mm_charges,
+            qm_charge=qm_charge,
+            cutoff=cutoff,
+            switch_width=switch_width,
+            use_fused_ops=use_fused_ops,
+            electrostatics=electrostatics,
+            pme_cutoff=pme_cutoff,
+            pme_spacing=pme_spacing,
+            pme_order=pme_order,
+            pme_tolerance=pme_tolerance,
+            qm_images=qm_images,
+            smeared_multipoles=smeared_multipoles,
+            device=device,
+            dtype=dtype,
+            create_aev_calculator=True,
+        )
+        # Already warned about the order, so EMLE need not warn again.
+        self._emle._order_warned = warn_order
 
     @staticmethod
     def _load_mace_model(mace_model: str, device: _torch.device):
@@ -1296,6 +1421,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         qm_charge: Union[int, Tensor] = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_charges_qm: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the MACE and static and induced EMLE energy components.
@@ -1336,6 +1462,12 @@ class MACEEMLEJoint(_torch.nn.Module):
             function. Requires 'cutoff' to have been set when the model was
             created.
 
+        mm_charges_qm: Optional[torch.Tensor] (N_QM_ATOMS,) or (BATCH, N_QM_ATOMS)
+            With electrostatics="pme" only: the MM charges of the QM atoms,
+            whose Coulomb energy with every periodic image of the MM charges
+            is subtracted from the static EMLE energy, for a subtractive
+            embedding (see emle.models.EMLE.forward).
+
         Returns
         -------
 
@@ -1358,6 +1490,14 @@ class MACEEMLEJoint(_torch.nn.Module):
             charges_mm = charges_mm.unsqueeze(0)
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
+
+        # Check the options, and batch the MM charges of the QM atoms, which
+        # are passed to EMLE one batch element at a time.
+        self._emle._check_pme_options(preprocess, use_switching_function, mm_charges_qm)
+        if mm_charges_qm is not None:
+            if mm_charges_qm.ndim == 1:
+                mm_charges_qm = mm_charges_qm.unsqueeze(0)
+            mm_charges_qm = mm_charges_qm.expand(atomic_numbers.shape[0], -1)
 
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
@@ -1594,6 +1734,9 @@ class MACEEMLEJoint(_torch.nn.Module):
                     cell_i,
                     charge_i,
                     external_params,
+                    mm_charges_qm=(
+                        None if mm_charges_qm is None else mm_charges_qm[i : i + 1]
+                    ),
                 )
                 results_E_emle_static[i] = E_emle[0][0]
                 results_E_emle_induced[i] = E_emle[1][0]

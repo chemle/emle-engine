@@ -15,10 +15,11 @@ from typing import Final, List, Optional, Tuple, Union
 from torch import Tensor
 
 from ._emle import EMLE as _EMLE
+from ._emle import _PMEWrapper
 from ._utils import _apply_cutoff
 
 
-class DeePMDEMLE(_torch.nn.Module):
+class DeePMDEMLE(_PMEWrapper, _torch.nn.Module):
     """
     Combined DeePMD and EMLE model. Predicts the in vacuo DeePMD energy along
     with the static and induced EMLE energy components.
@@ -36,7 +37,11 @@ class DeePMDEMLE(_torch.nn.Module):
     _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
-    __jit_unused_properties__ = ["cutoff", "switch_width"]
+    __jit_unused_properties__ = [
+        "cutoff",
+        "switch_width",
+        "pme_overflow",
+    ]
 
     def __init__(
         self,
@@ -48,6 +53,12 @@ class DeePMDEMLE(_torch.nn.Module):
         deepmd_model=None,
         cutoff=None,
         switch_width=0.2,
+        electrostatics="cutoff",
+        pme_cutoff=12.0,
+        pme_spacing=None,
+        pme_order=None,
+        pme_tolerance=2e-5,
+        qm_images=False,
         device=None,
         dtype=None,
     ):
@@ -97,6 +108,28 @@ class DeePMDEMLE(_torch.nn.Module):
             requested) scales the MM charges smoothly to zero, i.e. the
             switching region is [(1 - switch_width) * cutoff, cutoff].
 
+        electrostatics: str
+            How the QM/MM electrostatics are summed: "cutoff" (the default) or
+            "pme", over all periodic images of the MM charges. See
+            :class:`emle.models.EMLE`.
+
+        pme_cutoff: float
+            Real-space cutoff in Angstrom for "pme".
+
+        pme_spacing: float
+            Grid spacing in Angstrom for "pme". If None, it is set from
+            'pme_tolerance'.
+
+        pme_order: int
+            B-spline order for "pme". If None, 4 (see emle.models.EMLE).
+
+        pme_tolerance: float
+            Ewald error tolerance for "pme".
+
+        qm_images: bool
+            With "pme", whether the QM multipoles also interact with the
+            periodic images of the QM region.
+
         device: torch.device
             The device on which to run the model.
 
@@ -131,6 +164,12 @@ class DeePMDEMLE(_torch.nn.Module):
             qm_charge=qm_charge,
             cutoff=cutoff,
             switch_width=switch_width,
+            electrostatics=electrostatics,
+            pme_cutoff=pme_cutoff,
+            pme_spacing=pme_spacing,
+            pme_order=pme_order,
+            pme_tolerance=pme_tolerance,
+            qm_images=qm_images,
             device=device,
             dtype=dtype,
             create_aev_calculator=True,
@@ -355,6 +394,7 @@ class DeePMDEMLE(_torch.nn.Module):
         qm_charge: int = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_charges_qm: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the DeePMD in-vacuo energy together with the static and
@@ -396,6 +436,12 @@ class DeePMDEMLE(_torch.nn.Module):
             function. Requires 'cutoff' to have been set when the model was
             created.
 
+        mm_charges_qm: Optional[torch.Tensor] (N_QM_ATOMS,) or (BATCH, N_QM_ATOMS)
+            With electrostatics="pme" only: the MM charges of the QM atoms,
+            whose Coulomb energy with every periodic image of the MM charges
+            is subtracted from the static EMLE energy, for a subtractive
+            embedding (see emle.models.EMLE.forward).
+
         Returns
         -------
 
@@ -413,6 +459,9 @@ class DeePMDEMLE(_torch.nn.Module):
             charges_mm = charges_mm.unsqueeze(0)
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
+
+        # Check the options before the cutoff is applied.
+        self._emle._check_pme_options(preprocess, use_switching_function, mm_charges_qm)
 
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
@@ -498,6 +547,7 @@ class DeePMDEMLE(_torch.nn.Module):
             xyz_mm,
             cell,
             qm_charge,
+            mm_charges_qm=mm_charges_qm,
         )
 
         return _torch.stack((E_vac, E_emle[0], E_emle[1]))

@@ -98,6 +98,103 @@ charges of the QM atoms and the switched MM charges. Only the short-range
 interactions are replaced, so the net charges cancel.
 
 
+Periodic electrostatics
+-----------------------
+
+Instead of truncating the embedding at a cutoff, the models can sum the QM/MM
+electrostatics over all periodic images of the MM charges by particle mesh
+Ewald (PME), with tin-foil (conducting) boundary conditions. Create the model with
+``electrostatics="pme"``, and pass every MM atom and the cell when calling it:
+
+.. code-block:: python
+
+    model = ANI2xEMLE(electrostatics="pme", pme_cutoff=12.0)
+
+    energy = model(atomic_numbers, charges_mm, xyz_qm, xyz_mm, cell=cell)
+
+The MM atoms can be in any image, and the QM region is made whole. The
+static energy, including any static dipoles and quadrupoles, and the field
+that induces the QM dipoles then include every image of the MM charges, and
+a net charge entering or leaving the region around the QM atoms gives no
+artefacts. ``cutoff``, ``preprocess`` and the switching function are not
+used, and setting them is an error.
+
+``pme_cutoff`` (in Angstrom) is the real-space cutoff. Only the QM/MM pairs
+are summed in real space, so a long cutoff is cheap, and it sets the
+splitting of the Ewald sum with ``pme_tolerance``. ``pme_cutoff`` plus the
+radius of the QM region (the largest distance of a QM atom from its centre)
+must be shorter than half the smallest perpendicular width of the cell, with
+or without ``qm_images``. Otherwise the MM atoms, which are re-imaged about
+the centre of the QM region, can be missed within the cutoff, so the model
+raises an error (except inside a CUDA graph, and for TorchScript models on
+CUDA, where it cannot check). In a small cell, use a shorter ``pme_cutoff``:
+the grid is then finer, for the same accuracy. ``pme_order`` is the order of the B-splines, which must be 5 or
+more with static quadrupoles. By default it is 4, and 5 for
+``MACEEMLEJoint`` when it predicts quadrupoles. The model warns if
+quadrupoles reach the PME sum with a lower order. ``pme_spacing`` is the
+grid spacing, set from ``pme_tolerance`` by default.
+With the defaults, the relative errors in the forces are about 1e-4.
+
+With ``qm_images=True``, the QM charges and static multipoles also interact
+with the periodic images of the QM region, which also polarise the induced
+dipoles. The interactions within the central copy of the QM region are those
+of the in vacuo model, and are not included. The induced dipoles of the
+images do not act back on the QM region, which changes the induction energy
+by a fraction of about 4 pi alpha / (3 V), for alpha the polarizability of
+the QM region and V the cell volume.
+
+PME keeps the shapes of all tensors fixed between calls, so it can be
+captured in a CUDA graph. They depend on the grid and on the number of MM
+atoms in the real-space sum, both set on the first call. The real-space sum
+holds twice the number of MM atoms within ``pme_cutoff`` of the QM region,
+or all of them when there are at most 4096, where that costs no more.
+Whenever a host sync is allowed, i.e. outside a CUDA graph and other than
+for TorchScript models on CUDA, they grow if the cell needs a finer grid or
+more MM atoms come within ``pme_cutoff``, but never shrink, and a cell too
+small for ``pme_cutoff`` is an error. Otherwise they are fixed: if more MM
+atoms come within ``pme_cutoff`` than the sum holds, or the cell becomes
+too small, ``pme_overflow`` becomes ``True`` and the energies and forces
+NaN, so that a simulation stops instead of going on with wrong forces. Then
+call ``reset_pme()``, run the model once outside the graph and capture it
+again (or use a larger cell or a shorter ``pme_cutoff``).
+
+To grow them before that happens, read ``pme_state()`` occasionally, e.g.
+every 100 calls (it needs a host sync). It gives the grid size
+(``grid_a``, ``grid_b``, ``grid_c``), the ``capacity`` of the real-space
+sum, ``max_within``, the most MM atoms within ``pme_cutoff`` on any call
+since the last reset, ``grid_too_coarse``, whether the cell has grown to
+need a finer grid (as under NPT; the energies stay finite but less
+accurate), and ``overflow``. If ``max_within`` nears the capacity, call
+``reset_pme(capacity)`` with a larger one, e.g. 1.25 times ``max_within``,
+and if ``grid_too_coarse`` is set, call ``reset_pme()``; then run the model
+once outside the graph and capture it again. A captured graph is stale if
+the grid or the capacity has changed. A grid of the same size keeps its
+memory, so several graphs can share one model. The grid and the
+number of MM atoms are saved with a scripted model, so also call
+``reset_pme()`` before using a model for another system, or before saving
+one that has been called.
+
+For a subtractive embedding, in which the MM force field's PME also
+includes the MM charges of the QM atoms (as in Sire), pass those charges
+as ``mm_charges_qm``. The model then subtracts their Coulomb energy with
+every image of the MM charges, from the same Ewald sum as the embedding,
+from the static energy. With ``qm_images``, their interactions with their
+own periodic images are also subtracted, since the model then computes the
+interactions of the QM region with its images itself. For a charged QM
+region these are large (of order 100 kJ/mol for a charge of -2 in a cell of
+80 Angstrom), and would otherwise be counted twice.
+
+Static multipoles
+-----------------
+
+Static dipoles and quadrupoles, such as those of ``MACEEMLEJoint``, are point
+multipoles by default. With ``smeared_multipoles=True``, they are smeared
+over the Slater valence density of their atom, which damps their
+interaction with MM charges close to the QM atoms. MBIS gives the multipoles
+as moments of the atomic densities, but not how they are spread, so this is
+a model choice. It works with the cutoff and with PME.
+
+
 CUDA graphs
 -----------
 

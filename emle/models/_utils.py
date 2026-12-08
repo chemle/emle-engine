@@ -269,6 +269,29 @@ def _switching_function(
     return 1.0 - x * x * x * (6.0 * x * x - 15.0 * x + 10.0)
 
 
+def _can_sync(x: _torch.Tensor) -> bool:
+    """
+    Whether a check that copies a value to the host (a host sync) can be made.
+    It cannot while a CUDA graph is being captured, or for TorchScript models
+    on CUDA, which cannot tell whether one is.
+
+    Parameters
+    ----------
+
+    x: torch.Tensor
+        A tensor on the device of the check.
+
+    Returns
+    -------
+
+    bool
+        Whether a host sync can be made.
+    """
+    if not _torch.jit.is_scripting():
+        return not (x.is_cuda and _torch.cuda.is_current_stream_capturing())
+    return not x.is_cuda
+
+
 def _box_too_small(
     atomic_numbers: _torch.Tensor,
     xyz_qm: _torch.Tensor,
@@ -306,12 +329,7 @@ def _box_too_small(
     bool
         Whether the cell is too small.
     """
-    if cell is None:
-        return False
-    if not _torch.jit.is_scripting():
-        if xyz_qm.is_cuda and _torch.cuda.is_current_stream_capturing():
-            return False
-    elif xyz_qm.is_cuda:
+    if cell is None or not _can_sync(xyz_qm):
         return False
 
     cell = cell.to(dtype=xyz_qm.dtype, device=xyz_qm.device)

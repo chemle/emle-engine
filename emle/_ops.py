@@ -4,9 +4,10 @@
 """
 Optional fused C++/CUDA operators.
 
-The operators (torch.ops.emle.electrostatics and torch.ops.emle.aev) are
-loaded from the emle._C extension when emle-engine was installed with them
-(EMLE_BUILD_EXTENSIONS=1 pip install --no-build-isolation ., see setup.py).
+The operators (torch.ops.emle.electrostatics, torch.ops.emle.aev and
+torch.ops.emle.pme_spread) are loaded from the emle._C extension when
+emle-engine was installed with them (EMLE_BUILD_EXTENSIONS=1 pip install
+--no-build-isolation ., see setup.py).
 Otherwise they are compiled from emle/_csrc the first time they are requested
 and cached by PyTorch (in ~/.cache/torch_extensions, or TORCH_EXTENSIONS_DIR),
 which needs a C++ compiler and, for the CUDA kernels, a CUDA toolkit matching
