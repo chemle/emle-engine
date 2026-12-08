@@ -504,11 +504,14 @@ class EMLE(_torch.nn.Module):
     @property
     def pme_overflow(self):
         """
-        Whether the real-space PME sum has left out MM atoms within
-        'pme_cutoff' since the model was created or reset_pme was called.
-        Elsewhere the sum grows to hold them, so this can only happen inside
-        a CUDA graph, or for TorchScript models on CUDA. Reading it needs a
-        host sync. For a TorchScript model, read 'model._pme.overflow'.
+        Whether, since the model was created or reset_pme was called, the
+        real-space PME sum has left out MM atoms within 'pme_cutoff', or the
+        cell has become too small for 'pme_cutoff' and the QM region. Both
+        can only happen inside a CUDA graph, or for TorchScript models on
+        CUDA, where the sum cannot grow and the cell cannot be checked with
+        a host sync. Until reset_pme is called, the energies and forces are
+        then NaN, so that a simulation stops. Reading this needs a host
+        sync. For a TorchScript model, read 'model._pme.overflow'.
         """
         return self._pme is not None and bool(self._pme.overflow)
 
@@ -823,7 +826,13 @@ class EMLE(_torch.nn.Module):
             E_ind = 0.5 * (mu_ind.reshape(batch_size, -1, 3) * grad).sum((1, 2))
         else:
             E_ind = _torch.zeros_like(E_static)
-        return _torch.stack((E_static, E_ind), dim=0)
+
+        # After an overflow (see pme_overflow), make the energies and their
+        # gradients NaN, which needs no host sync, so that a simulation stops
+        # rather than going on with wrong forces.
+        nan = _torch.full_like(E_static, float("nan"))
+        scale = _torch.where(fields["overflow"], nan, _torch.ones_like(E_static))
+        return _torch.stack((E_static, E_ind), dim=0) * scale
 
     @staticmethod
     def _multipole_energy(

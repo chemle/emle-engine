@@ -145,15 +145,18 @@ the QM region and V the cell volume.
 
 PME keeps the shapes of all tensors fixed between calls, so it can be
 captured in a CUDA graph. They depend on the grid and on the number of MM
-atoms in the real-space sum, 1.5 times the number within ``pme_cutoff`` of
-the QM region, both set on the first call. Whenever a host sync is allowed,
-i.e. outside a CUDA graph and other than for TorchScript models on CUDA,
-they grow if the cell needs a finer grid or more MM atoms come within
-``pme_cutoff``, but never shrink. Inside a CUDA graph they are fixed: the
-most distant MM atoms within ``pme_cutoff`` are then left out if there are
-too many, and ``pme_overflow`` becomes ``True``. Check it between replays
-(reading it needs a host sync), and if it is set call ``reset_pme()``, run
-the model once outside the graph and capture it again. The grid and the
+atoms in the real-space sum, both set on the first call. The real-space sum
+holds twice the number of MM atoms within ``pme_cutoff`` of the QM region,
+or all of them when there are at most 4096, where that costs no more.
+Whenever a host sync is allowed, i.e. outside a CUDA graph and other than
+for TorchScript models on CUDA, they grow if the cell needs a finer grid or
+more MM atoms come within ``pme_cutoff``, but never shrink, and a cell too
+small for ``pme_cutoff`` is an error. Otherwise they are fixed: if more MM
+atoms come within ``pme_cutoff`` than the sum holds, or the cell becomes
+too small, ``pme_overflow`` becomes ``True`` and the energies and forces
+NaN, so that a simulation stops instead of going on with wrong forces. Then
+call ``reset_pme()``, run the model once outside the graph and capture it
+again (or use a larger cell or a shorter ``pme_cutoff``). The grid and the
 number of MM atoms are saved with a scripted model, so also call
 ``reset_pme()`` before using a model for another system, or before saving
 one that has been called.

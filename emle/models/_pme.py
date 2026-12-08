@@ -104,8 +104,9 @@ capacity), so the whole calculation can be captured in a CUDA graph. Both
 are set on the first call. Whenever a host sync is allowed (outside graph
 capture, and not for TorchScript on CUDA), they grow if the cell needs a
 finer grid than 'spacing' allows, or if more MM atoms are within the cutoff
-than the capacity holds. Otherwise they are fixed, and 'overflow' records
-whether MM atoms within the cutoff were left out.
+than the capacity holds, and a cell too small for the cutoff is an error.
+Otherwise they are fixed, and 'overflow' records, without a host sync,
+whether MM atoms within the cutoff were left out or the cell was too small.
 
 On a GPU the cost is in spreading the MM charges, p^3 grid points each,
 and in the number of kernels, not in the FFT: a low order on a fine grid is
@@ -125,6 +126,12 @@ import torch as _torch
 from torch import Tensor
 
 from ._utils import _can_sync, _cell_and_inverse, _det
+
+# Up to this many MM atoms, the near part takes them all, so that it can never
+# leave any out. Measured on an RTX 3090 (22 QM atoms, float32, pme_cutoff of
+# 9 Angstrom), this costs no more than the nearest atoms only up to about
+# 6,000 MM atoms, but 1.7 times as much in total at 24,000.
+_ALL_MM_ATOMS = 4096
 
 
 def _fft_size(n: int) -> int:
@@ -244,7 +251,7 @@ class PMEElectrostatics(_torch.nn.Module):
     of the QM multipoles) at the QM atoms, by particle mesh Ewald.
     """
 
-    __constants__ = ["_order", "_cutoff", "_beta", "_headroom"]
+    __constants__ = ["_order", "_cutoff", "_beta", "_headroom", "_all_mm_atoms"]
 
     def __init__(
         self,
@@ -252,7 +259,7 @@ class PMEElectrostatics(_torch.nn.Module):
         order: int = 4,
         spacing: float = 0.0,
         tolerance: float = 2e-5,
-        headroom: float = 1.5,
+        headroom: float = 2.0,
     ):
         """
         Constructor.
@@ -278,7 +285,8 @@ class PMEElectrostatics(_torch.nn.Module):
         headroom: float
             The near part uses a fixed number of MM atoms (its capacity),
             the nearest to the QM region, so that shapes are static: this
-            factor times the number within the cutoff when it is set.
+            factor times the number within the cutoff when it is set, or all
+            of them if there are at most _ALL_MM_ATOMS.
         """
         super().__init__()
         if order < 4:
@@ -287,6 +295,7 @@ class PMEElectrostatics(_torch.nn.Module):
         self._cutoff = float(cutoff)
         self._beta = _math.sqrt(-_math.log(2.0 * tolerance)) / self._cutoff
         self._headroom = float(headroom)
+        self._all_mm_atoms = _ALL_MM_ATOMS
         if spacing <= 0.0:
             # OpenMM: K = 2 beta L / (3 tol^(1/5))
             spacing = 3.0 * tolerance**0.2 / (2.0 * self._beta)
@@ -341,9 +350,10 @@ class PMEElectrostatics(_torch.nn.Module):
         self.register_buffer("_inverse_moduli", _torch.zeros(0))
 
         # Near part: the number of MM atoms, set on the first call (see
-        # _update), and whether the nearest 'capacity' MM atoms were all
-        # within the cutoff on a call that could not grow it, so that some
-        # may have been left out (recorded without a host sync).
+        # _update), and whether, on a call that could not grow it or check
+        # the cell, the nearest 'capacity' MM atoms were all within the
+        # cutoff, so that some may have been left out, or the cell was too
+        # small (recorded without a host sync).
         self._capacity = 0
         self.register_buffer("overflow", _torch.zeros((), dtype=_torch.bool))
 
@@ -479,11 +489,12 @@ class PMEElectrostatics(_torch.nn.Module):
         distance = _torch.cdist(xyz_qm.detach(), xyz_mm_near.detach())
         distance = distance.masked_fill(~mask.unsqueeze(-1), float("inf")).min(1).values
 
+        radius = _torch.linalg.norm((xyz_qm - centre.unsqueeze(1)).detach(), dim=-1)
+        too_small = self._too_small(cell, (radius * m).max(1).values)
         if self._grid[0] == 0 or self._capacity == 0 or _can_sync(xyz_qm):
-            radius = (
-                _torch.linalg.norm((xyz_qm - centre.unsqueeze(1)).detach(), dim=-1) * m
-            )
-            self._update(cell, radius.max(1).values, distance)
+            self._update(cell, too_small, distance)
+        else:
+            self.overflow |= too_small
 
         near = self._near(
             xyz_qm,
@@ -516,6 +527,7 @@ class PMEElectrostatics(_torch.nn.Module):
             "field_damped": -grad + near["field_damping"] * m.unsqueeze(-1),
             "hessian": far["hessian"],
             "background": _math.pi / (volume * self._beta**2),
+            "overflow": self.overflow.clone(),
         }
         if need_hessian:
             result["hessian"] = (near["hessian"] + far["hessian"]) * m[..., None, None]
@@ -566,13 +578,15 @@ class PMEElectrostatics(_torch.nn.Module):
             lambda_5 = 1 - (1 + u + u^2/2 + u^3/6) exp(-u).
         """
         n_near = min(self._capacity, xyz_mm.shape[1])
-        nearest, index = _torch.topk(
-            distance, n_near, dim=1, largest=False, sorted=False
-        )
         if n_near < xyz_mm.shape[1]:
+            nearest, index = _torch.topk(
+                distance, n_near, dim=1, largest=False, sorted=False
+            )
             self.overflow |= (nearest.max() < self._cutoff).detach()
-        xyz_near = _torch.gather(xyz_mm, 1, index.unsqueeze(-1).expand(-1, -1, 3))
-        charges_near = _torch.gather(charges_mm, 1, index)
+            xyz_near = _torch.gather(xyz_mm, 1, index.unsqueeze(-1).expand(-1, -1, 3))
+            charges_near = _torch.gather(charges_mm, 1, index)
+        else:
+            xyz_near, charges_near = xyz_mm, charges_mm
 
         # Pairs, r = R_m - R_i: (N_BATCH, N_QM_ATOMS, N_NEAR, 3).
         rr = xyz_near.unsqueeze(1) - xyz_qm.unsqueeze(2)
@@ -666,7 +680,41 @@ class PMEElectrostatics(_torch.nn.Module):
         self._capacity = capacity
         self.overflow.zero_()
 
-    def _update(self, cell: Tensor, radius: Tensor, distance: Tensor):
+    def _too_small(self, cell: Tensor, radius: Tensor) -> Tensor:
+        """
+        Whether the cell is too small for the cutoff and the QM region (see
+        forward), without a host sync.
+
+        Parameters
+        ----------
+
+        cell: torch.Tensor (N_BATCH, 3, 3)
+            Cell vectors (rows) in bohr.
+
+        radius: torch.Tensor (N_BATCH,)
+            The largest distance of a QM atom from the centre of the QM
+            region, in bohr.
+
+        Returns
+        -------
+
+        too_small: torch.Tensor ()
+            Whether the cell of any batch element is too small.
+        """
+        cell = cell.detach()
+        a, b, c = cell[:, 0], cell[:, 1], cell[:, 2]
+        areas = _torch.stack(
+            [
+                _torch.linalg.norm(_torch.linalg.cross(b, c), dim=-1),
+                _torch.linalg.norm(_torch.linalg.cross(c, a), dim=-1),
+                _torch.linalg.norm(_torch.linalg.cross(a, b), dim=-1),
+            ]
+        )
+        half_width = 0.5 * _det(cell).abs() / areas.max(0).values
+        # Written so that a singular cell (NaN width) is too small.
+        return (~(self._cutoff + radius < half_width)).any()
+
+    def _update(self, cell: Tensor, too_small: Tensor, distance: Tensor):
         """
         Check that the cell is large enough for the cutoff and the QM region
         (see forward), then set the grid and the capacity, or grow them: the
@@ -682,25 +730,13 @@ class PMEElectrostatics(_torch.nn.Module):
         cell: torch.Tensor (N_BATCH, 3, 3)
             Cell vectors (rows) in bohr.
 
-        radius: torch.Tensor (N_BATCH,)
-            The largest distance of a QM atom from the centre of the QM
-            region, in bohr.
+        too_small: torch.Tensor ()
+            Whether the cell is too small (see _too_small).
 
         distance: torch.Tensor (N_BATCH, N_MM_ATOMS)
             The distance of each MM atom from the nearest QM atom, in bohr.
         """
         cell = cell.detach()
-        a, b, c = cell[:, 0], cell[:, 1], cell[:, 2]
-        areas = _torch.stack(
-            [
-                _torch.linalg.norm(_torch.linalg.cross(b, c), dim=-1),
-                _torch.linalg.norm(_torch.linalg.cross(c, a), dim=-1),
-                _torch.linalg.norm(_torch.linalg.cross(a, b), dim=-1),
-            ]
-        )
-        half_width = 0.5 * _det(cell).abs() / areas.max(0).values
-        # Written so that a singular cell (NaN width) is too small.
-        too_small = (~(self._cutoff + radius < half_width)).any()
         lengths = (cell**2).sum(-1).sqrt().max(0).values
         n_within = (distance < self._cutoff).sum(1).max()
         on_host: List[float] = _torch.cat(
@@ -727,7 +763,11 @@ class PMEElectrostatics(_torch.nn.Module):
         n_mm = distance.shape[1]
         count = int(on_host[3])
         if self._capacity == 0 or (count >= self._capacity and self._capacity < n_mm):
-            self._capacity = min(n_mm, max(1, int(_math.ceil(self._headroom * count))))
+            if n_mm <= self._all_mm_atoms:
+                self._capacity = n_mm
+            else:
+                capacity = int(_math.ceil(self._headroom * count))
+                self._capacity = min(n_mm, max(1, capacity))
 
     def _set_grid(
         self, grid: List[int], device: _torch.device, cell_dtype: _torch.dtype

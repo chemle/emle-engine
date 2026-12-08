@@ -508,7 +508,8 @@ def test_pme_order_quadrupoles():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_pme_cuda_graph():
     """The energy and forces captured in a CUDA graph, replayed for new
-    positions, are those of the eager model."""
+    positions, are those of the eager model, and replayed for a cell that
+    has become too small, NaN."""
     device = torch.device("cuda")
     z, q_mm, xyz_qm, xyz_mm = [x.to(device) for x in _inputs(torch.float32)]
     cell = torch.eye(3, device=device) * 30.0
@@ -543,6 +544,12 @@ def test_pme_cuda_graph():
     xm = new_mm.clone().requires_grad_()
     for a, b in zip(replayed, step()):
         assert torch.allclose(a, b, rtol=1e-5, atol=1e-6)
+
+    with torch.no_grad():
+        cell.mul_(20.0 / 30.0)
+    graph.replay()
+    assert all(torch.isnan(x).all() for x in outputs)
+    assert model.pme_overflow
 
 
 @pytest.mark.parametrize("qm_images", [False, True])
@@ -607,14 +614,31 @@ def _no_sync(monkeypatch):
 
 def test_pme_capacity(monkeypatch):
     """
-    The capacity of the real-space sum grows when more MM atoms come within
-    the cutoff than on the first call, including when none were, and a
-    call with fewer MM atoms than the capacity works. Without host syncs it
-    stays fixed: pme_overflow is then True, and reset_pme recovers.
+    The capacity of the real-space sum is all MM atoms for a small system,
+    and otherwise twice the number within the cutoff. It grows when more
+    MM atoms come within the cutoff than on the first call, including when
+    none were, and a call with fewer MM atoms than the capacity works.
+    Without host syncs it stays fixed: pme_overflow is then True, the
+    energies are NaN, and reset_pme recovers.
     """
+    import emle.models._pme as pme_module
+
     z, q_mm, xyz_qm, xyz_mm = _inputs()
     cell = torch.eye(3, dtype=torch.float64) * 30.0
     kwargs = dict(dtype=torch.float64, electrostatics="pme", pme_cutoff=9.0)
+    model = EMLE(**kwargs)
+    model(z, q_mm, xyz_qm, xyz_mm, cell=cell)
+    assert model._pme._capacity == len(q_mm)
+
+    # Below, the capacity is set from the number within the cutoff, as for a
+    # large system (with a shorter cutoff here, which not all are within).
+    monkeypatch.setattr(pme_module, "_ALL_MM_ATOMS", 0)
+    model = EMLE(**{**kwargs, "pme_cutoff": 5.0})
+    model(z, q_mm, xyz_qm, xyz_mm, cell=cell)
+    distance = torch.cdist(xyz_mm, xyz_qm).min(1).values
+    count = int((distance < 5.0).sum())
+    assert model._pme._capacity == 2 * count < len(q_mm)
+
     inputs = (z, q_mm, xyz_qm, xyz_mm)
     fresh = EMLE(**kwargs)(*inputs, cell=cell)
 
@@ -646,8 +670,9 @@ def test_pme_capacity(monkeypatch):
     _no_sync(monkeypatch)
     E = model(*inputs, cell=cell)
     assert model.pme_overflow
-    assert (E - fresh).abs().max() > 1e-3
+    assert torch.isnan(E).all()
     monkeypatch.undo()
+    monkeypatch.setattr(pme_module, "_ALL_MM_ATOMS", 0)
     model.reset_pme()
     assert model._pme._capacity == 0
     assert not model.pme_overflow
@@ -712,6 +737,24 @@ def test_pme_small_box(qm_images):
     with pytest.raises(ValueError, match="pme_cutoff"):
         EMLE(**kwargs, pme_cutoff=6.0)(z, q_mm, xyz_qm, xyz_mm, cell=cell)
     EMLE(**kwargs, pme_cutoff=5.0)(z, q_mm, xyz_qm, xyz_mm, cell=cell)
+
+
+def test_pme_small_box_no_sync(monkeypatch):
+    """Without host syncs, a cell that has become too small sets
+    pme_overflow and makes the energies and forces NaN, until reset_pme."""
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    model = EMLE(dtype=torch.float64, electrostatics="pme", pme_cutoff=6.0)
+    model(z, q_mm, xyz_qm, xyz_mm, cell=torch.eye(3, dtype=torch.float64) * 30.0)
+    _no_sync(monkeypatch)
+    xyz_qm = xyz_qm.clone().requires_grad_(True)
+    E = model(z, q_mm, xyz_qm, xyz_mm, cell=torch.eye(3, dtype=torch.float64) * 20.0)
+    (force,) = torch.autograd.grad(E.sum(), xyz_qm)
+    assert model.pme_overflow
+    assert torch.isnan(E).all() and torch.isnan(force).all()
+    monkeypatch.undo()
+    model.reset_pme()
+    with pytest.raises(ValueError, match="pme_cutoff"):
+        model(z, q_mm, xyz_qm, xyz_mm, cell=torch.eye(3, dtype=torch.float64) * 20.0)
 
 
 def test_pme_options():
