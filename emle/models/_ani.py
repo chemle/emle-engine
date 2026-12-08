@@ -620,17 +620,7 @@ class ANI2xEMLE(_torch.nn.Module):
         Casts all model parameters and buffers to float32 precision.
         """
         self._emle = self._emle.float()
-        # Using .float() or .to(torch.float32) is broken for ANI2x models.
-        raw_ani2x = _torchani.models.ANI2x(
-            periodic_table_index=True,
-            model_index=self._model_index,
-        ).to(self._device)
-
-        self._ani2x = _patches.PatchedANI2x(raw_ani2x)
-        self._cuaev = _cuaev_available(self._ani2x.aev_computer)
-        self._ani2x.aev_computer._aev = _torch.empty(0, device=self._device)
-        self._aev_hook = self._ani2x.aev_computer.register_forward_hook(_aev_hook)
-
+        self._ani2x = self._ani2x.float()
         if self._capturable:
             self._create_capturable()
 

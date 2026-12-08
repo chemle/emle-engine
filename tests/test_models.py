@@ -1779,6 +1779,33 @@ def test_ani2x_capturable_buffers():
     assert "_elem_idx_map" not in model.state_dict()
 
 
+@pytest.mark.parametrize("dense_aev", [False, True])
+def test_ani2x_float_keeps_model(dense_aev):
+    """
+    Check that ANI2xEMLE.float() keeps a user-supplied ANI2x model.
+    """
+    from torchani.models import ANI2x
+
+    ani2x = ANI2x(periodic_table_index=True, model_index=3).to(device)
+    model = ANI2xEMLE(
+        ani2x_model=ani2x, device=device, dtype=torch.float64, dense_aev=dense_aev
+    ).float()
+    assert not model._cuaev
+
+    numbers = torch.tensor([8, 1, 1], device=device)
+    xyz_qm = torch.tensor(
+        [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]], device=device
+    )
+    charges_mm = torch.tensor([-0.834], device=device)
+    xyz_mm = torch.tensor([[2.8, 0.0, 0.0]], device=device)
+
+    with torch.no_grad():
+        energy = model(numbers, charges_mm, xyz_qm, xyz_mm)[0]
+        expected = ani2x.float()((numbers[None], xyz_qm[None])).energies[0]
+    assert energy.dtype == torch.float32
+    assert torch.allclose(energy, expected, rtol=0.0, atol=1e-5)
+
+
 @pytest.mark.parametrize("script", [False, True])
 def test_ani2x_capturable_elements(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
