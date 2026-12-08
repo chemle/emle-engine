@@ -416,6 +416,23 @@ class ANI2xEMLE(_torch.nn.Module):
         self._ani2x.aev_computer._aev = _torch.empty(0, device=self._device)
         self._aev_hook = self._ani2x.aev_computer.register_forward_hook(_aev_hook)
 
+        # Map the ANI2x AEVs to the feature layout of the EMLE model. Its AEV
+        # species are given by the zid_map of the EMLE species.
+        aev_computer = self._ani2x.aev_computer
+        elem_idx_map = self._ani2x._species_converter.conv_tensor.tolist()
+        emle_aev_computer = self._emle._emle_base._emle_aev_computer
+        zid_map = emle_aev_computer._zid_map.tolist()
+        species_index = [-1] * emle_aev_computer._num_species
+        for i, z in enumerate(self._emle._emle_base._species):
+            if z < len(elem_idx_map):
+                species_index[zid_map[i]] = elem_idx_map[z]
+        emle_aev_computer.set_external_species(
+            species_index,
+            aev_computer.num_species,
+            aev_computer.radial.num_feats,
+            aev_computer.angular.num_feats,
+        )
+
         if self._capturable:
             self._create_capturable()
 

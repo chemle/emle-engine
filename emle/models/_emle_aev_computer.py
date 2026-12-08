@@ -263,6 +263,11 @@ class EMLEAEVComputer(_torch.nn.Module):
         # parent.
         self._aev = _torch.empty(0, dtype=dtype, device=device)
 
+        # Indices that map externally computed AEVs to the feature layout of
+        # this computer. Empty if no mapping is needed (see set_external_species).
+        self._external_index = _torch.empty(0, dtype=_torch.int64, device=device)
+        self._num_species = num_species
+
         if not isinstance(num_species, int):
             raise TypeError("'num_species' must be of type 'int'")
         if num_species < 1:
@@ -365,6 +370,11 @@ class EMLEAEVComputer(_torch.nn.Module):
             aev = self._compute_aev(self._zid_map[zid], xyz)
         else:
             aev = self._aev
+            if self._external_index.shape[0] > 0:
+                # Append a zero feature for species missing from the external AEVs.
+                aev = _torch.nn.functional.pad(aev, (0, 1)).index_select(
+                    2, self._external_index
+                )
 
         # Padding atoms have zero AEVs, so divide them by one to keep gradients finite.
         real = zid.unsqueeze(2) > -1
@@ -374,6 +384,65 @@ class EMLEAEVComputer(_torch.nn.Module):
         aev = self._apply_mask(_torch.where(real, aev / norm, 0.0))
 
         return aev
+
+    def set_external_species(
+        self, species_index, num_external_species, radial_length, angular_length
+    ):
+        """
+        Map externally computed AEVs, which may cover a different set of
+        species, to the feature layout of this computer. Both must use the
+        same radial and angular terms.
+
+        Parameters
+        ----------
+
+        species_index: List[int]
+            The species index in the external AEVs of each species of this
+            computer, or -1 if it is absent, in which case its features are
+            zero.
+
+        num_external_species: int
+            The number of species in the external AEVs.
+
+        radial_length: int
+            The number of radial features per species.
+
+        angular_length: int
+            The number of angular features per species pair.
+        """
+        n = self._num_species
+        if len(species_index) != n:
+            raise ValueError(f"'species_index' must have {n} entries")
+        n_features = n * radial_length + n * (n + 1) // 2 * angular_length
+        if self._mask is not None and self._mask.shape[0] != n_features:
+            raise ValueError(
+                f"The AEV mask has {self._mask.shape[0]} features, but {n} species "
+                f"with the external AEV terms give {n_features}"
+            )
+
+        m = [int(i) for i in species_index]
+        n_ext = num_external_species
+        # Index of the zero feature appended to the external AEVs.
+        zero = n_ext * radial_length + n_ext * (n_ext + 1) // 2 * angular_length
+
+        index = []
+        for i in range(n):
+            start = m[i] * radial_length
+            index += [start + f if m[i] >= 0 else zero for f in range(radial_length)]
+        for a in range(n):
+            for c in range(a, n):
+                if m[a] < 0 or m[c] < 0:
+                    index += [zero] * angular_length
+                    continue
+                # Position of the unordered pair in row-major upper triangle order.
+                i, j = min(m[a], m[c]), max(m[a], m[c])
+                pair = i * n_ext - i * (i - 1) // 2 + j - i
+                start = n_ext * radial_length + pair * angular_length
+                index += range(start, start + angular_length)
+
+        self._external_index = _torch.tensor(
+            index, dtype=_torch.int64, device=self._zid_map.device
+        )
 
     def _compute_aev(self, zid_aev: Tensor, xyz: Tensor) -> Tensor:
         """
@@ -599,6 +668,7 @@ class EMLEAEVComputer(_torch.nn.Module):
             self._mask = self._mask.to(*args, **kwargs)
         self._set_mask_index()
         self._zid_map = self._zid_map.to(*args, **kwargs)
+        self._external_index = self._external_index.to(self._zid_map.device)
 
         # Check for a device type in args and update the device attribute.
         for arg in args:
@@ -618,6 +688,7 @@ class EMLEAEVComputer(_torch.nn.Module):
             self._mask = self._mask.cuda(**kwargs)
         self._set_mask_index()
         self._zid_map = self._zid_map.cuda(**kwargs)
+        self._external_index = self._external_index.cuda(**kwargs)
         return self
 
     def cpu(self, **kwargs):
@@ -630,6 +701,7 @@ class EMLEAEVComputer(_torch.nn.Module):
             self._mask = self._mask.cpu(**kwargs)
         self._set_mask_index()
         self._zid_map = self._zid_map.cpu(**kwargs)
+        self._external_index = self._external_index.cpu(**kwargs)
         return self
 
     def double(self):
