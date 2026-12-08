@@ -438,6 +438,7 @@ class PMEElectrostatics(_torch.nn.Module):
         qm_dipoles: Optional[Tensor] = None,
         qm_quadrupoles: Optional[Tensor] = None,
         smeared_multipoles: bool = False,
+        mm_charges_qm: Optional[Tensor] = None,
     ) -> Dict[str, Tensor]:
         """
         Fields at the QM atoms.
@@ -487,6 +488,11 @@ class PMEElectrostatics(_torch.nn.Module):
             Whether to also compute the fields on static dipoles and
             quadrupoles smeared over the Slater valence densities.
 
+        mm_charges_qm: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS)
+            Point charges at the QM atoms (the MM charges of the QM atoms,
+            for a subtractive embedding). If given, the potential of their
+            periodic images at the QM atoms is also computed.
+
         Returns
         -------
 
@@ -497,6 +503,7 @@ class PMEElectrostatics(_torch.nn.Module):
             the field) and "field_damped" (N_BATCH, N_QM_ATOMS, 3); "hessian"
             (N_BATCH, N_QM_ATOMS, 3, 3), empty unless 'need_hessian'. With
             QM images, "phi_img", "grad_img" and "hessian_img" for them.
+            With 'mm_charges_qm', "phi_img_mm", the potential of their images.
             With 'smeared_multipoles', "grad_smeared" and (with
             'need_hessian') "hessian_smeared", the gradient and Hessian of
             the potential on the smeared multipoles. Also "background"
@@ -542,6 +549,7 @@ class PMEElectrostatics(_torch.nn.Module):
             qm_charges,
             qm_dipoles,
             qm_quadrupoles,
+            mm_charges_qm,
         )
 
         phi = (near["phi"] + far["phi"]) * m
@@ -574,6 +582,9 @@ class PMEElectrostatics(_torch.nn.Module):
                 result["hessian_img"] = (far["hessian_img"] - hessian) * m[
                     ..., None, None
                 ]
+        if mm_charges_qm is not None:
+            central = self._central_copy(xyz_qm, mm_charges_qm, None, None)
+            result["phi_img_mm"] = (far["phi_img_mm"] - central[..., 0]) * m
         return result
 
     def _near(
@@ -932,18 +943,20 @@ class PMEElectrostatics(_torch.nn.Module):
         qm_charges: Optional[Tensor],
         qm_dipoles: Optional[Tensor],
         qm_quadrupoles: Optional[Tensor],
+        mm_charges_qm: Optional[Tensor],
     ) -> Dict[str, Tensor]:
         """
-        Far part: the MM charges (and the QM multipoles, for their images)
-        spread on the grid, convolved by FFT, and interpolated at the QM
-        atoms with first and second derivatives.
+        Far part: the MM charges (and the QM multipoles and the charges at
+        the QM atoms, for their images) spread on grids of their own,
+        convolved by FFT, and interpolated at the QM atoms with first and
+        second derivatives.
         """
         n_batch = xyz_qm.shape[0]
         K0, K1, K2 = self._grid[0], self._grid[1], self._grid[2]
         size = n_batch * K0 * K1 * K2
         dtype, device = xyz_qm.dtype, xyz_qm.device
         images = qm_charges is not None
-        n_channels = 2 if images else 1
+        n_channels = 1 + int(images) + int(mm_charges_qm is not None)
         n_derivatives = 10 if need_hessian else 4
 
         # du_a / dR_c = K_a inv_cell[c, a]
@@ -987,6 +1000,11 @@ class PMEElectrostatics(_torch.nn.Module):
             values = (c[..., None, None, None] * weights_qm).sum(2)
             Q = Q.index_add(0, index_qm.flatten() + size, values.flatten())
 
+        if mm_charges_qm is not None:
+            values = mm_charges_qm[..., None, None, None] * weights_qm[:, :, 0]
+            offset = (n_channels - 1) * size
+            Q = Q.index_add(0, index_qm.flatten() + offset, values.flatten())
+
         # Convolve all the grids at once: (channel, N_BATCH, K0, K1, K2).
         Q = Q.view(n_channels, n_batch, K0, K1, K2)
         potential = _torch.fft.irfftn(
@@ -1007,6 +1025,8 @@ class PMEElectrostatics(_torch.nn.Module):
             result["phi_img"] = phi[1]
             result["grad_img"] = grad[1]
             result["hessian_img"] = hessian[1] if need_hessian else hessian
+        if mm_charges_qm is not None:
+            result["phi_img_mm"] = phi[n_channels - 1]
         return result
 
     def _to_cartesian(

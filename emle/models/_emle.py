@@ -771,6 +771,11 @@ class EMLE(_torch.nn.Module):
             eye = _torch.eye(3, dtype=theta.dtype, device=theta.device)
             theta = theta - trace[..., None, None] * eye / 3.0
 
+        # The MM charges of the QM atoms, for a subtractive embedding.
+        q_mm_qm: Optional[Tensor] = None
+        if mm_charges_qm is not None:
+            q_mm_qm = mm_charges_qm * mask.to(mm_charges_qm.dtype)
+
         ANGSTROM_TO_BOHR = 1.8897261258369282
         fields = self._pme(
             self._xyz_qm * ANGSTROM_TO_BOHR,
@@ -784,6 +789,7 @@ class EMLE(_torch.nn.Module):
             mu,
             theta,
             smeared,
+            q_mm_qm if self._qm_images else None,
         )
 
         Q_qm = q.sum(1)
@@ -799,8 +805,7 @@ class EMLE(_torch.nn.Module):
         )
         E_static = E_static + (q_val * (fields["phi_val"] - fields["phi"])).sum(1)
         E_static = E_static - Q_qm * self._charges_mm.sum(1) * background
-        if mm_charges_qm is not None:
-            q_mm_qm = mm_charges_qm * mask.to(mm_charges_qm.dtype)
+        if q_mm_qm is not None:
             E_static = E_static - (
                 (q_mm_qm * fields["phi"]).sum(1)
                 - q_mm_qm.sum(1) * self._charges_mm.sum(1) * background
@@ -820,6 +825,12 @@ class EMLE(_torch.nn.Module):
             E_static = E_static + 0.5 * E_img - 0.5 * Q_qm**2 * background
             grad = grad + fields["grad_img"]
             field = field - fields["grad_img"]
+            if q_mm_qm is not None:
+                # The MM force field's PME also has the MM charges of the QM
+                # atoms interacting with their own images: subtract them.
+                E_img_mm = (q_mm_qm * fields["phi_img_mm"]).sum(1)
+                Q_mm_qm = q_mm_qm.sum(1)
+                E_static = E_static - 0.5 * E_img_mm + 0.5 * Q_mm_qm**2 * background
 
         if self._method == "electrostatic":
             mu_ind = self._emle_base._solve(A_thole, field.reshape(batch_size, -1))
@@ -946,8 +957,9 @@ class EMLE(_torch.nn.Module):
             embedding, is subtracted from the static energy. This is for a
             subtractive embedding, where the MM force field's PME also
             includes the MM charges of the QM atoms (e.g. Sire). With
-            'qm_images', the interactions of these charges with the images
-            of the QM region are not subtracted.
+            'qm_images', their interactions with their own periodic images
+            are also subtracted, as the images of the QM region are then
+            those of the embedding.
 
         Returns
         -------

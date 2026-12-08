@@ -165,8 +165,11 @@ For a subtractive embedding, in which the MM force field's PME also
 includes the MM charges of the QM atoms (as in Sire), pass those charges
 as ``mm_charges_qm``. The model then subtracts their Coulomb energy with
 every image of the MM charges, from the same Ewald sum as the embedding,
-from the static energy. With ``qm_images``, their interactions with the
-images of the QM region are not subtracted.
+from the static energy. With ``qm_images``, their interactions with their
+own periodic images are also subtracted, since the model then computes the
+interactions of the QM region with its images itself. For a charged QM
+region these are large (of order 100 kJ/mol for a charge of -2 in a cell of
+80 Angstrom), and would otherwise be counted twice.
 
 Static multipoles
 -----------------

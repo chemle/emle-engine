@@ -159,12 +159,29 @@ def test_pme_smeared_fields():
 
 def test_pme_qm_images_charges():
     """Fields of the periodic images of QM charges match an explicit Ewald
-    sum without the central copy."""
+    sum without the central copy, and so does the potential of the images
+    of other charges at the QM atoms (mm_charges_qm), on a grid of their
+    own."""
     L, xyz_qm, xyz_mm, q_mm = _random_box()
     q_qm = torch.randn(xyz_qm.shape[0], dtype=xyz_qm.dtype)
+    q_other = torch.randn(xyz_qm.shape[0], dtype=xyz_qm.dtype)
     mesh = PMEElectrostatics(cutoff=9.0, order=6, tolerance=1e-7).double()
-    out = _fields(mesh, xyz_qm, xyz_mm, q_mm, L, qm_charges=q_qm[None])
-    phi = out["phi_img"][0] - q_qm.sum() * out["background"][0]
+    out = _fields(
+        mesh,
+        xyz_qm,
+        xyz_mm,
+        q_mm,
+        L,
+        qm_charges=q_qm[None],
+        mm_charges_qm=q_other[None],
+    )
+    background = out["background"][0]
+    phi = out["phi_img_mm"][0] - q_other.sum() * background
+    phi_ref = _ewald_reference(xyz_qm, xyz_qm, q_other, L)[0]
+    phi_ref = phi_ref - _central_coulomb(xyz_qm, q_other)
+    assert (phi - phi_ref).abs().max() < 5e-6 * phi_ref.abs().max()
+
+    phi = out["phi_img"][0] - q_qm.sum() * background
 
     phi_ref, grad_ref, hessian_ref = _ewald_reference(xyz_qm, xyz_qm, q_qm, L)
     rr = xyz_qm[None] - xyz_qm[:, None]  # R_j - R_i
@@ -189,6 +206,13 @@ def test_pme_qm_images_charges():
         [5e-6, 5e-6, 2e-4],
     ):
         assert (value - ref).abs().max() < tolerance * ref.abs().max()
+
+
+def _central_coulomb(xyz, q):
+    """The potential at each point of the charges q at the other points."""
+    eye = torch.eye(xyz.shape[0], dtype=xyz.dtype)
+    r = (xyz[None] - xyz[:, None]).norm(dim=-1) + eye
+    return (q[None] * (1 - eye) / r).sum(1)
 
 
 def _image_green(L, beta=0.25, n_images=2, k_max=12):
@@ -912,6 +936,51 @@ def test_pme_mm_charges_qm():
     (g,) = torch.autograd.grad(difference[0].sum(), xm)
     (g_mm,) = torch.autograd.grad(E_mm.sum(), xm)
     assert torch.allclose(g, g_mm, rtol=1e-10, atol=1e-14)
+
+
+def test_pme_mm_charges_qm_images():
+    """
+    With qm_images, mm_charges_qm also subtracts the energy of those charges
+    with their own periodic images, as an explicit Ewald sum gives it, and
+    its forces, for a charged QM region.
+    """
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    torch.manual_seed(0)
+    q_qm = 0.3 * torch.randn(len(z), dtype=torch.float64)
+    q_qm = q_qm - q_qm.mean() - 1.0 / len(z)
+    cell = torch.eye(3, dtype=torch.float64) * 30.0
+    kwargs = dict(
+        dtype=torch.float64,
+        electrostatics="pme",
+        pme_cutoff=9.0,
+        pme_tolerance=1e-7,
+        pme_order=6,
+    )
+
+    def subtracted(xyz, qm_images):
+        model = EMLE(qm_images=qm_images, **kwargs)
+        E = model(z, q_mm, xyz, xyz_mm, cell=cell)
+        return E - model(z, q_mm, xyz, xyz_mm, cell=cell, mm_charges_qm=q_qm)
+
+    def image_energy(xyz):
+        """The subtracted energy of the charges with their own images."""
+        return (subtracted(xyz, True) - subtracted(xyz, False))[0]
+
+    x = (xyz_qm * ANGSTROM_TO_BOHR).double()
+    L = torch.full((3,), 30.0 * ANGSTROM_TO_BOHR, dtype=torch.float64)
+    phi = _ewald_reference(x, x, q_qm, L, beta=0.15, n_images=1)[0]
+    reference = 0.5 * (q_qm * (phi - _central_coulomb(x, q_qm))).sum()
+    xyz = xyz_qm.clone().requires_grad_()
+    E = image_energy(xyz)
+    assert abs((E - reference).item()) < 1e-6 * abs(reference.item())
+    assert (subtracted(xyz_qm, True) - subtracted(xyz_qm, False))[1] == 0.0
+
+    (grad,) = torch.autograd.grad(E.sum(), xyz)
+    h = 1e-4
+    shift = torch.zeros_like(xyz_qm)
+    shift[0, 0] = h
+    numerical = (image_energy(xyz_qm + shift) - image_energy(xyz_qm - shift)) / (2 * h)
+    assert abs((grad[0, 0] - numerical).item()) < 1e-6
 
 
 def test_pme_ani2x():
