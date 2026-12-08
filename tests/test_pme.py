@@ -70,6 +70,7 @@ def _random_box(seed=1, n_qm=6, n_mm=300):
 
 
 def _fields(mesh, xyz_qm, xyz_mm, q_mm, L, **kwargs):
+    """The fields, for box lengths L or cell vectors (rows) L."""
     n = xyz_qm.shape[0]
     return mesh(
         xyz_qm[None],
@@ -77,7 +78,7 @@ def _fields(mesh, xyz_qm, xyz_mm, q_mm, L, **kwargs):
         torch.full((1, n), 0.4, dtype=xyz_qm.dtype),
         xyz_mm[None],
         q_mm[None],
-        torch.diag(L)[None],
+        (torch.diag(L) if L.ndim == 1 else L)[None],
         **kwargs,
     )
 
@@ -94,12 +95,13 @@ def test_pme_fields():
         assert (value - ref).abs().max() < 2e-6 * ref.abs().max()
 
 
-def test_pme_openmm():
+@pytest.mark.parametrize("triclinic", [False, True])
+def test_pme_openmm(triclinic):
     """
     The QM/MM energy of point charges, and the forces on the QM atoms, match
-    the PME of OpenMM. With OpenMM, the QM/MM energy is that of all the
-    charges minus those of the QM and MM charges alone, which removes the
-    QM-QM and MM-MM terms.
+    the PME of OpenMM, in a rectangular and a triclinic cell. With OpenMM,
+    the QM/MM energy is that of all the charges minus those of the QM and MM
+    charges alone, which removes the QM-QM and MM-MM terms.
     """
     openmm = pytest.importorskip("openmm")
 
@@ -107,12 +109,20 @@ def test_pme_openmm():
     HARTREE_TO_KJ_MOL = 2625.4996394799
 
     L, xyz_qm, xyz_mm, q_mm = _random_box()
+    cell = torch.diag(L)
+    if triclinic:
+        # In OpenMM's reduced form.
+        cell = torch.tensor(
+            [[26.0, 0.0, 0.0], [8.0, 25.0, 0.0], [-9.0, 7.0, 27.0]], dtype=L.dtype
+        )
+        xyz_mm = (xyz_mm / L) @ cell
+        xyz_qm = xyz_qm - L / 2 + cell.sum(0) / 2
     q_qm = torch.randn(xyz_qm.shape[0], dtype=xyz_qm.dtype) + 0.1
     n_qm = len(q_qm)
 
     system = openmm.System()
     system.setDefaultPeriodicBoxVectors(
-        *[openmm.Vec3(*row) for row in (torch.diag(L) * BOHR_TO_NM).tolist()]
+        *[openmm.Vec3(*row) for row in (cell * BOHR_TO_NM).tolist()]
     )
     force = openmm.NonbondedForce()
     force.setNonbondedMethod(openmm.NonbondedForce.PME)
@@ -147,7 +157,7 @@ def test_pme_openmm():
     F_ref = F_all - F_qm
 
     mesh = PMEElectrostatics(cutoff=9.0, order=6, tolerance=1e-6).double()
-    out = _fields(mesh, xyz_qm, xyz_mm, q_mm, L)
+    out = _fields(mesh, xyz_qm, xyz_mm, q_mm, cell)
     background = q_qm.sum() * q_mm.sum() * out["background"][0]
     E = (q_qm * out["phi"][0]).sum() - background
     F = -q_qm[:, None] * out["grad"][0]
@@ -521,25 +531,6 @@ def test_pme_smeared_multipoles():
     assert torch.isclose(g[2, 0], fd, rtol=1e-6, atol=1e-10)
 
 
-def test_pme_overflow():
-    """When more MM atoms come within the cutoff than the capacity set on
-    the first call, the model warns and pme_overflow is True."""
-    z, q_mm, xyz_qm, xyz_mm = _inputs()
-    cell = torch.eye(3, dtype=torch.float64) * 60.0
-    model = EMLE(dtype=torch.float64, electrostatics="pme", pme_cutoff=6.0)
-    model(z, q_mm, xyz_qm, xyz_mm, cell=cell)
-    assert not model.pme_overflow
-
-    # All MM atoms within 4 Angstrom of the QM centre.
-    centre = xyz_qm.mean(0)
-    direction = xyz_mm - centre
-    direction = direction / direction.norm(dim=1, keepdim=True)
-    close = centre + 4.0 * direction
-    with pytest.warns(UserWarning, match="pme_cutoff"):
-        model(z, q_mm, xyz_qm, close, cell=cell)
-    assert model.pme_overflow
-
-
 def test_pme_order_quadrupoles():
     """The default order is 4, and quadrupoles with an order below 5 give a
     warning, once."""
@@ -559,14 +550,6 @@ def test_pme_order_quadrupoles():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         model(*inputs, cell=cell, external_params=params)
-
-
-def test_pme_small_box():
-    """A cell too small for pme_cutoff and the QM region gives a warning."""
-    z, q_mm, xyz_qm, xyz_mm = _inputs()
-    model = EMLE(dtype=torch.float64, electrostatics="pme", pme_cutoff=12.0)
-    with pytest.warns(UserWarning, match="cutoff"):
-        model(z, q_mm, xyz_qm, xyz_mm, cell=torch.eye(3, dtype=torch.float64) * 20.0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -659,3 +642,297 @@ def test_pme_requires_cell():
         EMLE(electrostatics="ewald")
     with pytest.raises(ValueError):
         EMLE(qm_images=True)
+
+
+def _no_sync(monkeypatch):
+    """Run the PME sum as inside a CUDA graph, without host syncs, so that
+    its grid and capacity stay fixed once set."""
+    import emle.models._pme as pme_module
+
+    monkeypatch.setattr(pme_module, "_can_sync", lambda x: False)
+
+
+def test_pme_capacity(monkeypatch):
+    """
+    The capacity of the real-space sum grows when more MM atoms come within
+    the cutoff than on the first call, including when none were, and a
+    call with fewer MM atoms than the capacity works. Without host syncs it
+    stays fixed: the model then warns, pme_overflow is True, and reset_pme
+    recovers.
+    """
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    cell = torch.eye(3, dtype=torch.float64) * 30.0
+    kwargs = dict(dtype=torch.float64, electrostatics="pme", pme_cutoff=9.0)
+    inputs = (z, q_mm, xyz_qm, xyz_mm)
+    fresh = EMLE(**kwargs)(*inputs, cell=cell)
+
+    def assert_fresh(E):
+        assert torch.allclose(E, fresh, rtol=1e-10, atol=0.0)
+
+    model = EMLE(**kwargs)
+    model(z, q_mm[:50], xyz_qm, xyz_mm[:50], cell=cell)
+    first = model.pme_capacity
+    assert_fresh(model(*inputs, cell=cell))
+    assert model.pme_capacity > first
+    assert not model.pme_overflow
+
+    E = model(z, q_mm[:50], xyz_qm, xyz_mm[:50], cell=cell)
+    reference = EMLE(**kwargs)(z, q_mm[:50], xyz_qm, xyz_mm[:50], cell=cell)
+    assert torch.allclose(E, reference, rtol=1e-10, atol=0.0)
+
+    # A single MM atom, 14 Angstrom from the QM centre, so further than the
+    # cutoff from every QM atom.
+    model = EMLE(**kwargs)
+    far = xyz_qm.mean(0) + torch.tensor([14.0, 0.0, 0.0], dtype=torch.float64)
+    model(z, q_mm[:1], xyz_qm, far[None], cell=cell)
+    assert model.pme_capacity == 1
+    assert_fresh(model(*inputs, cell=cell))
+
+    # Without host syncs, the capacity set by the first call is kept.
+    model = EMLE(**kwargs)
+    model(z, q_mm[:50], xyz_qm, xyz_mm[:50], cell=cell)
+    _no_sync(monkeypatch)
+    with pytest.warns(UserWarning, match="reset_pme"):
+        E = model(*inputs, cell=cell)
+    assert model.pme_overflow
+    assert (E - fresh).abs().max() > 1e-3
+    monkeypatch.undo()
+    model.reset_pme()
+    assert model.pme_capacity == 0
+    assert not model.pme_overflow
+    assert_fresh(model(*inputs, cell=cell))
+
+
+def test_pme_grid():
+    """The grid grows when the cell needs a finer one than on the first
+    call, but does not shrink."""
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    kwargs = dict(dtype=torch.float64, electrostatics="pme", pme_cutoff=6.0)
+    inputs = (z, q_mm, xyz_qm, xyz_mm)
+    small = torch.eye(3, dtype=torch.float64) * 25.0
+    large = torch.eye(3, dtype=torch.float64) * 60.0
+
+    model = EMLE(**kwargs)
+    E_small = model(*inputs, cell=small)
+    grid = list(model._pme._grid)
+    E_large = model(*inputs, cell=large)
+    assert all(a > b for a, b in zip(model._pme._grid, grid))
+    reference = EMLE(**kwargs)(*inputs, cell=large)
+    assert torch.allclose(E_large, reference, rtol=1e-10, atol=0.0)
+
+    # Back in the small cell, the finer grid is kept, and the energy is
+    # within the mesh error of the first.
+    assert torch.allclose(model(*inputs, cell=small), E_small, rtol=1e-4, atol=0.0)
+
+    model.reset_pme()
+    assert torch.allclose(model(*inputs, cell=small), E_small, rtol=1e-10, atol=0.0)
+
+
+def test_pme_reset_scripted():
+    """The grid and capacity are saved with a scripted model that has been
+    called, and reset_pme clears them."""
+    import io
+
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    cell = torch.eye(3, dtype=torch.float64) * 30.0
+    model = torch.jit.script(
+        EMLE(dtype=torch.float64, electrostatics="pme", pme_cutoff=9.0)
+    )
+    E = model(z, q_mm, xyz_qm, xyz_mm, cell=cell)
+
+    buffer = io.BytesIO()
+    torch.jit.save(model, buffer)
+    buffer.seek(0)
+    loaded = torch.jit.load(buffer)
+    assert loaded._pme.capacity() == model._pme.capacity() > 0
+    loaded.reset_pme()
+    assert loaded._pme.capacity() == 0
+    assert loaded._pme._grid == [0, 0, 0]
+    assert torch.allclose(loaded(z, q_mm, xyz_qm, xyz_mm, cell=cell), E)
+
+
+@pytest.mark.parametrize("qm_images", [False, True])
+def test_pme_small_box(qm_images):
+    """A cell too small for pme_cutoff and the QM region (radius 4.5
+    Angstrom) is an error, with or without the QM images."""
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    cell = torch.eye(3, dtype=torch.float64) * 20.0
+    kwargs = dict(dtype=torch.float64, electrostatics="pme", qm_images=qm_images)
+    with pytest.raises(ValueError, match="pme_cutoff"):
+        EMLE(**kwargs, pme_cutoff=6.0)(z, q_mm, xyz_qm, xyz_mm, cell=cell)
+    EMLE(**kwargs, pme_cutoff=5.0)(z, q_mm, xyz_qm, xyz_mm, cell=cell)
+
+
+def test_pme_options():
+    """Options that "pme" does not use are errors, and so is mm_charges_qm
+    without "pme"."""
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    cell = torch.eye(3, dtype=torch.float64) * 30.0
+    with pytest.raises(ValueError, match="pme_cutoff"):
+        EMLE(dtype=torch.float64, electrostatics="pme", cutoff=12.0)
+    model = EMLE(dtype=torch.float64, electrostatics="pme", pme_cutoff=9.0)
+    with pytest.raises(ValueError, match="cutoff"):
+        model.set_cutoff(12.0)
+    for option in ["preprocess", "use_switching_function"]:
+        with pytest.raises(ValueError, match=option):
+            model(z, q_mm, xyz_qm, xyz_mm, cell=cell, **{option: True})
+    with pytest.raises(ValueError, match="mm_charges_qm"):
+        EMLE(dtype=torch.float64)(
+            z, q_mm, xyz_qm, xyz_mm, mm_charges_qm=torch.zeros_like(xyz_qm[:, 0])
+        )
+
+
+def test_pme_batch_triclinic():
+    """
+    A batch of two systems, in a cubic cell and in a rhombic dodecahedron
+    with the same vector lengths (so the same grid), gives the energies of
+    each alone, the energy in the triclinic cell is invariant to rotating
+    everything, and float32 agrees with float64.
+    """
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    dtype = torch.float64
+    d = 32.0
+    cubic = torch.eye(3, dtype=dtype) * d
+    dodecahedron = torch.tensor(
+        [[d, 0.0, 0.0], [0.0, d, 0.0], [0.5 * d, 0.5 * d, 0.5 * math.sqrt(2.0) * d]],
+        dtype=dtype,
+    )
+    torch.manual_seed(1)
+    xyz_qm_2 = xyz_qm + 0.1 * torch.randn_like(xyz_qm)
+    xyz_mm_2 = xyz_mm + 0.1 * torch.randn_like(xyz_mm)
+    kwargs = dict(electrostatics="pme", pme_cutoff=6.0)
+
+    batch = EMLE(dtype=dtype, **kwargs)(
+        torch.stack([z, z]),
+        torch.stack([q_mm, q_mm]),
+        torch.stack([xyz_qm, xyz_qm_2]),
+        torch.stack([xyz_mm, xyz_mm_2]),
+        cell=torch.stack([cubic, dodecahedron]),
+    )
+    singles = torch.cat(
+        [
+            EMLE(dtype=dtype, **kwargs)(z, q_mm, xq, xm, cell=cell)
+            for xq, xm, cell in [
+                (xyz_qm, xyz_mm, cubic),
+                (xyz_qm_2, xyz_mm_2, dodecahedron),
+            ]
+        ],
+        dim=1,
+    )
+    assert torch.allclose(batch, singles, rtol=1e-10, atol=0.0)
+
+    R = torch.linalg.qr(torch.randn(3, 3, dtype=dtype))[0]
+    rotated = EMLE(dtype=dtype, **kwargs)(
+        z, q_mm, xyz_qm_2 @ R.T, xyz_mm_2 @ R.T, cell=dodecahedron @ R.T
+    )
+    assert torch.allclose(rotated, singles[:, 1:], rtol=1e-8, atol=0.0)
+
+    single = EMLE(dtype=torch.float32, **kwargs)(
+        z,
+        q_mm.float(),
+        xyz_qm_2.float(),
+        xyz_mm_2.float(),
+        cell=dodecahedron.float(),
+    )
+    assert torch.allclose(single.double(), singles[:, 1:], rtol=0.0, atol=2e-6)
+
+
+def _neutral_dipole_free(q, xyz):
+    """The charges q, minimally changed to have no net charge or dipole."""
+    X = torch.cat([torch.ones_like(q)[:, None], xyz], 1)
+    return q - X @ torch.linalg.lstsq(X, q[:, None]).solution[:, 0]
+
+
+def test_pme_large_box_induced():
+    """
+    For MM charges with no net charge or dipole, there is no surface term,
+    so in a large box the static and induced energies of the default
+    (electrostatic) model match those of the non-periodic model, which
+    checks the damped field and the induction against the cutoff code.
+    The images contribute through the MM quadrupole, which falls off as
+    1 / L^5.
+    """
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    q_mm = _neutral_dipole_free(q_mm, xyz_mm)
+    E_ref = EMLE(dtype=torch.float64)(z, q_mm, xyz_qm, xyz_mm)
+    model = EMLE(
+        dtype=torch.float64,
+        electrostatics="pme",
+        pme_tolerance=1e-6,
+        pme_spacing=0.5,
+        pme_order=6,
+    )
+    E = model(z, q_mm, xyz_qm, xyz_mm, cell=torch.eye(3, dtype=torch.float64) * 120.0)
+    assert abs(E_ref[1].item()) > 1e-3
+    assert torch.allclose(E, E_ref, rtol=5e-5, atol=0.0)
+
+
+def test_pme_mm_charges_qm():
+    """
+    mm_charges_qm subtracts the Coulomb energy of the MM charges of the QM
+    atoms with every image of the MM charges: in a large box, the
+    non-periodic one (no surface term, as above). It is the static energy
+    of method="mm" with those charges, forces included, and leaves the
+    induced energy unchanged.
+    """
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    q_mm = _neutral_dipole_free(q_mm, xyz_mm)
+    torch.manual_seed(0)
+    q_qm = 0.3 * torch.randn(len(z), dtype=torch.float64)
+    q_qm = q_qm - q_qm.mean()
+    cell = torch.eye(3, dtype=torch.float64) * 120.0
+    kwargs = dict(
+        dtype=torch.float64,
+        electrostatics="pme",
+        pme_tolerance=1e-6,
+        pme_spacing=0.5,
+        pme_order=6,
+    )
+    model = EMLE(**kwargs)
+    xm = xyz_mm.clone().requires_grad_()
+    E = model(z, q_mm, xyz_qm, xm, cell=cell)
+    E_sub = model(z, q_mm, xyz_qm, xm, cell=cell, mm_charges_qm=q_qm)
+    difference = E - E_sub
+    assert difference[1] == 0.0
+
+    r = (xyz_qm[:, None] - xyz_mm[None]).norm(dim=-1) * ANGSTROM_TO_BOHR
+    coulomb = (q_qm[:, None] * q_mm[None] / r).sum()
+    assert abs((difference[0] - coulomb).item()) < 5e-5 * abs(coulomb.item())
+
+    mm = EMLE(method="mm", mm_charges=q_qm.numpy(), **kwargs)
+    E_mm = mm(z, q_mm, xyz_qm, xm, cell=cell)[0]
+    assert torch.allclose(difference[0], E_mm, rtol=1e-12, atol=0.0)
+    (g,) = torch.autograd.grad(difference[0].sum(), xm)
+    (g_mm,) = torch.autograd.grad(E_mm.sum(), xm)
+    assert torch.allclose(g, g_mm, rtol=1e-10, atol=1e-14)
+
+
+def test_pme_ani2x():
+    """
+    ANI2xEMLE passes the cell and mm_charges_qm to EMLE with "pme": in a
+    large box it gives the non-periodic energies for MM charges with no
+    net charge or dipole, and mm_charges_qm subtracts what it does for EMLE.
+    """
+    from emle.models import ANI2xEMLE
+
+    z, q_mm, xyz_qm, xyz_mm = _inputs()
+    q_mm = _neutral_dipole_free(q_mm, xyz_mm)
+    cell = torch.eye(3, dtype=torch.float64) * 120.0
+    pme = dict(electrostatics="pme", pme_tolerance=1e-6, pme_spacing=0.5, pme_order=6)
+    reference = ANI2xEMLE(dtype=torch.float64)(z, q_mm, xyz_qm, xyz_mm)
+    model = ANI2xEMLE(dtype=torch.float64, **pme)
+    E = model(z, q_mm, xyz_qm, xyz_mm, cell=cell)
+    assert torch.allclose(E, reference, rtol=5e-5, atol=0.0)
+
+    with pytest.raises(ValueError, match="pme_cutoff"):
+        ANI2xEMLE(dtype=torch.float64, cutoff=12.0, **pme)
+    with pytest.raises(ValueError, match="preprocess"):
+        model(z, q_mm, xyz_qm, xyz_mm, cell=cell, preprocess=True)
+
+    q_qm = torch.linspace(-0.3, 0.3, len(z), dtype=torch.float64)
+    E_sub = model(z, q_mm, xyz_qm, xyz_mm, cell=cell, mm_charges_qm=q_qm)
+    emle = EMLE(dtype=torch.float64, **pme)
+    E_emle = emle(z, q_mm, xyz_qm, xyz_mm, cell=cell)
+    E_emle_sub = emle(z, q_mm, xyz_qm, xyz_mm, cell=cell, mm_charges_qm=q_qm)
+    assert (E - E_sub)[0] == 0.0
+    assert torch.allclose((E - E_sub)[1:], E_emle - E_emle_sub, rtol=1e-10, atol=0.0)

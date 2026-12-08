@@ -36,7 +36,12 @@ class DeePMDEMLE(_torch.nn.Module):
     _is_emle: Final[bool] = True
 
     # The properties are only available before the model is scripted.
-    __jit_unused_properties__ = ["cutoff", "switch_width"]
+    __jit_unused_properties__ = [
+        "cutoff",
+        "switch_width",
+        "pme_overflow",
+        "pme_capacity",
+    ]
 
     def __init__(
         self,
@@ -313,6 +318,37 @@ class DeePMDEMLE(_torch.nn.Module):
         """
         return self._emle.switch_width
 
+    @property
+    def pme_overflow(self):
+        """
+        Whether the real-space PME sum has left out any MM atoms within
+        'pme_cutoff' (see emle.models.EMLE.pme_overflow).
+        """
+        return self._emle.pme_overflow
+
+    @property
+    def pme_capacity(self):
+        """
+        The number of MM atoms in the real-space PME sum, or 0 if it has not
+        been set yet (see emle.models.EMLE.pme_capacity).
+        """
+        return self._emle.pme_capacity
+
+    @_torch.jit.export
+    def reset_pme(self, capacity: int = 0):
+        """
+        Forget the PME grid and the capacity of the real-space sum, and clear
+        pme_overflow (see emle.models.EMLE.reset_pme).
+
+        Parameters
+        ----------
+
+        capacity: int
+            The number of MM atoms in the real-space sum. If 0, it is set
+            on the next call.
+        """
+        self._emle.reset_pme(capacity)
+
     @_torch.jit.unused
     def set_cutoff(self, cutoff, switch_width=None):
         """
@@ -389,6 +425,7 @@ class DeePMDEMLE(_torch.nn.Module):
         qm_charge: int = 0,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_charges_qm: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Compute the DeePMD in-vacuo energy together with the static and
@@ -430,6 +467,12 @@ class DeePMDEMLE(_torch.nn.Module):
             function. Requires 'cutoff' to have been set when the model was
             created.
 
+        mm_charges_qm: Optional[torch.Tensor] (N_QM_ATOMS,) or (BATCH, N_QM_ATOMS)
+            With electrostatics="pme" only: the MM charges of the QM atoms,
+            whose Coulomb energy with every periodic image of the MM charges
+            is subtracted from the static EMLE energy, for a subtractive
+            embedding (see emle.models.EMLE.forward).
+
         Returns
         -------
 
@@ -447,6 +490,13 @@ class DeePMDEMLE(_torch.nn.Module):
             charges_mm = charges_mm.unsqueeze(0)
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
+
+        # Check the options, and batch the MM charges of the QM atoms.
+        self._emle._check_pme_options(preprocess, use_switching_function, mm_charges_qm)
+        if mm_charges_qm is not None:
+            if mm_charges_qm.ndim == 1:
+                mm_charges_qm = mm_charges_qm.unsqueeze(0)
+            mm_charges_qm = mm_charges_qm.expand(atomic_numbers.shape[0], -1)
 
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
@@ -532,6 +582,7 @@ class DeePMDEMLE(_torch.nn.Module):
             xyz_mm,
             cell,
             qm_charge,
+            mm_charges_qm=mm_charges_qm,
         )
 
         return _torch.stack((E_vac, E_emle[0], E_emle[1]))

@@ -82,8 +82,10 @@ which adds :math:`-\pi Q_\mathrm{QM} Q_\mathrm{MM} / V\beta^2` (and
 
 The QM images are the far part of the QM sources minus that of the central
 copy (every pair, including each source with itself). With :math:`r_c`
-shorter than the cell width minus the size of the QM region, no image is
-within the cutoff, so the images have no near part. The fields of all the
+plus the diameter of the QM region shorter than the smallest perpendicular
+width of the cell, no image is within the cutoff, so the images have no
+near part. This follows from the condition for the MM atoms (see
+:meth:`PMEElectrostatics.forward`). The fields of all the
 multipoles of the central copy come from the Cartesian interaction tensors
 :math:`T^{(n)} = \nabla^n B_0` of :math:`\operatorname{erf}(\beta r)/r`
 (see :func:`_interaction_tensors`), whose kernels are smooth at r = 0:
@@ -96,9 +98,14 @@ multipoles of the central copy come from the Cartesian interaction tensors
 Implementation
 --------------
 Plain PyTorch, so that the model can be scripted. Forces on the MM atoms
-(through the spreading) and on the QM atoms come from autograd. Shapes are
-static after the first call, which sets the grid and the number of MM atoms
-in the near part, so the whole calculation can be captured in a CUDA graph.
+(through the spreading) and on the QM atoms come from autograd. The shapes
+depend only on the grid and on the number of MM atoms in the near part (its
+capacity), so the whole calculation can be captured in a CUDA graph. Both
+are set on the first call. Whenever a host sync is allowed (outside graph
+capture, and not for TorchScript on CUDA), they grow if the cell needs a
+finer grid than 'spacing' allows, or if more MM atoms are within the cutoff
+than the capacity holds. Otherwise they are fixed, and 'overflow' records
+whether MM atoms within the cutoff were left out.
 
 On a GPU the cost is in spreading the MM charges, p^3 grid points each,
 and in the number of kernels, not in the FFT: a low order on a fine grid is
@@ -117,7 +124,7 @@ from typing import Dict, List, Optional, Tuple
 import torch as _torch
 from torch import Tensor
 
-from ._utils import _cell_and_inverse, _det
+from ._utils import _can_sync, _cell_and_inverse, _det
 
 
 def _fft_size(n: int) -> int:
@@ -264,9 +271,9 @@ class PMEElectrostatics(_torch.nn.Module):
             beta = sqrt(-ln(2 tol)) / r_c, and the default grid spacing.
 
         headroom: float
-            The near part uses a fixed number of MM atoms, the nearest to
-            the QM region, so that shapes are static: this factor times the
-            number within the cutoff on the first call.
+            The near part uses a fixed number of MM atoms (its capacity),
+            the nearest to the QM region, so that shapes are static: this
+            factor times the number within the cutoff when it is set.
         """
         super().__init__()
         if order < 4:
@@ -318,8 +325,9 @@ class PMEElectrostatics(_torch.nn.Module):
             "_quadrupole_factors", _torch.tensor([0.5, 0.5, 0.5, 1.0, 1.0, 1.0])
         )
 
-        # Grid, set on the first call: its size, the integer wave vectors
-        # along each axis of the rfft grid, and 1 / |b(m)|^2, zero at m = 0.
+        # Grid, set on the first call (see _update): its size, the integer
+        # wave vectors along each axis of the rfft grid, and 1 / |b(m)|^2,
+        # zero at m = 0.
         self._grid: List[int] = [0, 0, 0]
         self.register_buffer("_grid_size", _torch.zeros(3, dtype=_torch.long))
         self.register_buffer("_m0", _torch.zeros(0))
@@ -327,9 +335,10 @@ class PMEElectrostatics(_torch.nn.Module):
         self.register_buffer("_m2", _torch.zeros(0))
         self.register_buffer("_inverse_moduli", _torch.zeros(0))
 
-        # Near part: the number of MM atoms, set on the first call, and
-        # whether the nearest 'capacity' MM atoms were all within the cutoff,
-        # so that some may have been left out (checked without a host sync).
+        # Near part: the number of MM atoms, set on the first call (see
+        # _update), and whether the nearest 'capacity' MM atoms were all
+        # within the cutoff on a call that could not grow it, so that some
+        # may have been left out (recorded without a host sync).
         self._capacity = 0
         self.register_buffer("overflow", _torch.zeros((), dtype=_torch.bool))
 
@@ -411,9 +420,15 @@ class PMEElectrostatics(_torch.nn.Module):
             MM charges.
 
         cell: torch.Tensor (N_BATCH, 3, 3)
-            Cell vectors (rows) in bohr. The cutoff must be shorter than the
-            cell width minus the size of the QM region (half the cell width
-            minus that size, without QM images).
+            Cell vectors (rows) in bohr. The cutoff plus the radius of the
+            QM region (the largest distance of a QM atom from its centre)
+            must be shorter than half the smallest perpendicular width of
+            the cell. The MM atoms are re-imaged about the QM centre, so
+            otherwise the image within the cutoff of a QM atom can be
+            missed. This also keeps every QM image beyond the cutoff (which
+            needs the cutoff plus the diameter to be shorter than the
+            width), so the QM images need nothing more. It is not checked
+            here.
 
         need_hessian: bool
             Whether to compute the Hessian of the potentials (for
@@ -449,20 +464,28 @@ class PMEElectrostatics(_torch.nn.Module):
             (N_BATCH,), pi / (V beta^2), the energy of the neutralising
             background per product of total charges.
         """
-        if self._grid[0] == 0:
-            self._set_grid(cell)
         cell, inv_cell = _cell_and_inverse(cell)
         volume = _det(cell).abs()
         m = mask.to(xyz_qm.dtype)
+
+        # MM atoms imaged about the QM centre, and their distances from the
+        # nearest QM atom.
+        centre = (xyz_qm * m.unsqueeze(-1)).sum(1) / m.sum(1, keepdim=True)
+        shift = _torch.round(_apply_cell(xyz_mm - centre.unsqueeze(1), inv_cell))
+        xyz_mm_near = xyz_mm - _apply_cell(shift.detach(), cell)
+        distance = _torch.cdist(xyz_qm.detach(), xyz_mm_near.detach())
+        distance = distance.masked_fill(~mask.unsqueeze(-1), float("inf")).min(1).values
+
+        if self._grid[0] == 0 or self._capacity == 0 or _can_sync(xyz_qm):
+            self._update(cell, distance)
 
         near = self._near(
             xyz_qm,
             mask,
             s,
-            xyz_mm,
+            xyz_mm_near,
             charges_mm,
-            cell,
-            inv_cell,
+            distance,
             need_hessian,
             smeared_multipoles,
         )
@@ -516,14 +539,14 @@ class PMEElectrostatics(_torch.nn.Module):
         s: Tensor,
         xyz_mm: Tensor,
         charges_mm: Tensor,
-        cell: Tensor,
-        inv_cell: Tensor,
+        distance: Tensor,
         need_hessian: bool,
         smeared_multipoles: bool = False,
     ) -> Dict[str, Tensor]:
         """
         Near part, over a fixed number of MM atoms: those nearest to the QM
-        region, imaged next to it. Atoms beyond the cutoff get no weight.
+        region, given imaged next to it with their distances from the
+        nearest QM atom. Atoms beyond the cutoff get no weight.
 
         With 'smeared_multipoles', also the short-range corrections that
         turn the gradient and Hessian of the point-charge potential into
@@ -536,22 +559,11 @@ class PMEElectrostatics(_torch.nn.Module):
             lambda_3 = 1 - (1 + u + u^2/2) exp(-u)
             lambda_5 = 1 - (1 + u + u^2/2 + u^3/6) exp(-u).
         """
-        m = mask.to(xyz_qm.dtype)
-        centre = (xyz_qm * m.unsqueeze(-1)).sum(1) / m.sum(1, keepdim=True)
-        shift = _torch.round(_apply_cell(xyz_mm - centre.unsqueeze(1), inv_cell))
-        xyz_mm = xyz_mm - _apply_cell(shift.detach(), cell)
-        distance = _torch.cdist(xyz_qm.detach(), xyz_mm.detach())
-        distance = distance.masked_fill(~mask.unsqueeze(-1), float("inf")).min(1).values
-
-        if self._capacity == 0:
-            count = int((distance < self._cutoff).sum(1).max().item())
-            self._capacity = min(
-                xyz_mm.shape[1], max(1, int(_math.ceil(self._headroom * count)))
-            )
+        n_near = min(self._capacity, xyz_mm.shape[1])
         nearest, index = _torch.topk(
-            distance, self._capacity, dim=1, largest=False, sorted=False
+            distance, n_near, dim=1, largest=False, sorted=False
         )
-        if self._capacity < xyz_mm.shape[1]:
+        if n_near < xyz_mm.shape[1]:
             self.overflow |= (nearest.max() < self._cutoff).detach()
         xyz_near = _torch.gather(xyz_mm, 1, index.unsqueeze(-1).expand(-1, -1, 3))
         charges_near = _torch.gather(charges_mm, 1, index)
@@ -625,18 +637,72 @@ class PMEElectrostatics(_torch.nn.Module):
         hessian = (qf2r.unsqueeze(-1) * rr.unsqueeze(-2)).sum(2)
         return hessian - (q * f1).sum(-1)[..., None, None] * eye
 
-    def _set_grid(self, cell: Tensor):
-        """Set the grid from the first cell, and the B-spline moduli |b(k)|^2."""
+    @_torch.jit.export
+    def reset(self, capacity: int = 0):
+        """
+        Forget the grid and the capacity of the near part, so that they are
+        set again from the next call, and clear 'overflow'. Use this before
+        a model is used for another system or a very different cell, before
+        (re)capturing it in a CUDA graph after 'overflow', or before saving
+        it.
+
+        Parameters
+        ----------
+
+        capacity: int
+            The number of MM atoms in the near part. If 0, it is set on the
+            next call from the number within the cutoff. Either way, it grows
+            on that call if it is too small.
+        """
+        if capacity < 0:
+            raise ValueError("'capacity' must not be negative")
+        self._grid = [0, 0, 0]
+        self._capacity = capacity
+        self.overflow.zero_()
+
+    @_torch.jit.export
+    def capacity(self) -> int:
+        """The number of MM atoms in the near part, or 0 if not yet set."""
+        return self._capacity
+
+    def _update(self, cell: Tensor, distance: Tensor):
+        """
+        Set the grid and the capacity of the near part, or grow them: the
+        grid if the cell needs a finer one than 'spacing' allows along any
+        axis, and the capacity if as many MM atoms are within the cutoff as
+        it holds. Neither shrinks, so that a slowly changing cell or
+        environment does not keep changing the shapes. Needs a host sync.
+        """
         lengths = (cell.detach() ** 2).sum(-1).sqrt().max(0).values
+        count = (distance < self._cutoff).sum(1).max().to(lengths.dtype)
+        values: List[float] = _torch.cat([lengths, count.unsqueeze(0)]).tolist()
+
         grid: List[int] = []
+        grow = False
         for a in range(3):
-            n = int(_math.ceil(float(lengths[a].item()) / self._spacing))
-            grid.append(_fft_size(max(n, 2 * self._order)))
+            n = int(_math.ceil(values[a] / self._spacing))
+            grid.append(max(_fft_size(max(n, 2 * self._order)), self._grid[a]))
+            grow = grow or grid[a] > self._grid[a]
+        if grow:
+            self._set_grid(grid, cell.device, cell.dtype)
+
+        n_mm = distance.shape[1]
+        n_within = int(values[3])
+        if self._capacity == 0 or (
+            n_within >= self._capacity and self._capacity < n_mm
+        ):
+            self._capacity = min(
+                n_mm, max(1, int(_math.ceil(self._headroom * n_within)))
+            )
+
+    def _set_grid(
+        self, grid: List[int], device: _torch.device, cell_dtype: _torch.dtype
+    ):
+        """Set the grid size, its wave vectors and the B-spline moduli |b(k)|^2."""
         self._grid = grid
-        self._grid_size = _torch.tensor(grid, dtype=_torch.long, device=cell.device)
+        self._grid_size = _torch.tensor(grid, dtype=_torch.long, device=device)
 
         # |b(m)|^-2 = |sum_{k=0}^{p-2} M_p(k + 1) exp(2 pi i m k / K)|^2
-        device = cell.device
         dtype = _torch.float64
         values = self._coefficients[0, 1:, 0].to(device)  # M_p(k + 1)
         k = _torch.arange(values.shape[0], dtype=dtype, device=device)
@@ -665,10 +731,10 @@ class PMEElectrostatics(_torch.nn.Module):
         )
         inverse = 1.0 / b2
         inverse[0, 0, 0] = 0.0  # tin-foil: no k = 0 term
-        self._m0 = m0.view(1, -1, 1, 1).to(cell.dtype)
-        self._m1 = m1.view(1, 1, -1, 1).to(cell.dtype)
-        self._m2 = m2.view(1, 1, 1, -1).to(cell.dtype)
-        self._inverse_moduli = inverse.to(cell.dtype)
+        self._m0 = m0.view(1, -1, 1, 1).to(cell_dtype)
+        self._m1 = m1.view(1, 1, -1, 1).to(cell_dtype)
+        self._m2 = m2.view(1, 1, 1, -1).to(cell_dtype)
+        self._inverse_moduli = inverse.to(cell_dtype)
 
     def _kernel(self, inv_cell: Tensor, volume: Tensor) -> Tensor:
         r"""

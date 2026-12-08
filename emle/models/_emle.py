@@ -53,7 +53,12 @@ class EMLE(_torch.nn.Module):
     ]
 
     # The properties are only available before the model is scripted.
-    __jit_unused_properties__ = ["cutoff", "switch_width", "pme_overflow"]
+    __jit_unused_properties__ = [
+        "cutoff",
+        "switch_width",
+        "pme_overflow",
+        "pme_capacity",
+    ]
 
     def __init__(
         self,
@@ -176,15 +181,19 @@ class EMLE(_torch.nn.Module):
                     emle.models._pme). The static energy (including any
                     static dipoles and quadrupoles) and the field inducing the
                     QM dipoles include every image. forward then needs the
-                    cell and every MM atom, and 'cutoff', 'preprocess' and the
-                    switching function are not used.
+                    cell and every MM atom. 'cutoff', 'preprocess' and the
+                    switching function are not used, and setting them is an
+                    error.
 
         pme_cutoff: float
             Real-space cutoff in Angstrom for "pme". Only the QM/MM pairs are
             summed in real space, so a long cutoff is cheap and allows a
-            coarse grid. It must be shorter than half the cell width minus
-            the size of the QM region (the cell width minus that size, with
-            'qm_images').
+            coarse grid. 'pme_cutoff' plus the radius of the QM region (the
+            largest distance of a QM atom from its centre) must be shorter
+            than half the smallest perpendicular width of the cell, with or
+            without 'qm_images', and forward raises an error if it is not
+            (except inside a CUDA graph, and for TorchScript models on CUDA,
+            where it cannot be checked).
 
         pme_spacing: float
             Grid spacing in Angstrom for "pme". If None, it is set from
@@ -327,6 +336,11 @@ class EMLE(_torch.nn.Module):
         if self._use_pme:
             from ._pme import PMEElectrostatics
 
+            if cutoff is not None:
+                raise ValueError(
+                    "'cutoff' is not used with electrostatics='pme', which sums "
+                    "every MM charge: set the real-space cutoff with 'pme_cutoff'"
+                )
             if not isinstance(pme_cutoff, (int, float)) or pme_cutoff <= 0:
                 raise ValueError("'pme_cutoff' must be a positive number")
             if pme_spacing is not None and (
@@ -466,11 +480,48 @@ class EMLE(_torch.nn.Module):
     def pme_overflow(self):
         """
         Whether the real-space PME sum has left out any MM atoms within
-        'pme_cutoff' so far. The sum has a fixed capacity, 1.5 times the
-        number of MM atoms within the cutoff on the first call, so that the
-        shapes stay fixed. If this is True, create the model again.
+        'pme_cutoff' since the model was created or reset_pme was called.
+        The sum runs over a fixed number of MM atoms (its capacity), so that
+        the shapes stay fixed: 1.5 times the number within 'pme_cutoff' when
+        it is set. It grows whenever a host sync is allowed, so this can only
+        happen inside a CUDA graph, or for TorchScript models on CUDA. If it
+        is True, call reset_pme, then capture the model again. Reading it
+        needs a host sync. For a TorchScript model, read 'model._pme.overflow'.
         """
         return self._pme is not None and bool(self._pme.overflow)
+
+    @property
+    def pme_capacity(self):
+        """
+        The number of MM atoms in the real-space PME sum, or 0 if it has not
+        been set yet (see pme_overflow).
+        """
+        return 0 if self._pme is None else self._pme.capacity()
+
+    @_torch.jit.export
+    def reset_pme(self, capacity: int = 0):
+        """
+        Forget the PME grid and the capacity of the real-space sum, so that
+        they are set again from the next call, and clear pme_overflow. They
+        are set on the first call, and grow whenever a host sync is allowed,
+        but never shrink. They are also saved with the model. Use this when
+        a model is used for another system or a much smaller cell, after
+        pme_overflow, before capturing the model again in a CUDA graph, or
+        before saving a model that has been called. Calls to set them need a
+        host sync, so make one before capturing the model again.
+
+        Parameters
+        ----------
+
+        capacity: int
+            The number of MM atoms in the real-space sum. If 0, it is 1.5
+            times the number within 'pme_cutoff' on the next call. Either
+            way, it grows on that call if it is too small.
+        """
+        if self._use_pme:
+            assert self._pme is not None
+            self._pme.reset(capacity)
+            self._overflow_warned = False
 
     @_torch.jit.unused
     def _check_pme(self, quadrupoles: bool):
@@ -495,9 +546,9 @@ class EMLE(_torch.nn.Module):
             return
         if bool(overflow):
             _warnings.warn(
-                "More MM atoms are within 'pme_cutoff' of the QM region than on "
-                "the first call, so the real-space PME sum has left out the most "
-                "distant of them. Create the model again."
+                "More MM atoms have been within 'pme_cutoff' of the QM region "
+                "than the real-space PME sum holds, so it has left out the most "
+                "distant of them. Call reset_pme and capture the model again."
             )
             self._overflow_warned = True
 
@@ -518,6 +569,11 @@ class EMLE(_torch.nn.Module):
             requested) scales the MM charges smoothly to zero. If None, the
             current value is kept.
         """
+        if getattr(self, "_use_pme", False) and cutoff is not None:
+            raise ValueError(
+                "'cutoff' is not used with electrostatics='pme', which sums "
+                "every MM charge"
+            )
         if cutoff is not None:
             if not isinstance(cutoff, (int, float)):
                 raise TypeError("'cutoff' must be of type 'float'")
@@ -547,6 +603,26 @@ class EMLE(_torch.nn.Module):
             if _box_too_small(atomic_numbers, xyz_qm, cell, cutoff):
                 _warn_box_too_small()
                 self._box_warned = True
+
+    def _check_pme_options(
+        self,
+        preprocess: bool,
+        use_switching_function: bool,
+        mm_charges_qm: Optional[Tensor],
+    ):
+        """
+        Raise an error for forward options that do not apply to the chosen
+        electrostatics.
+        """
+        if self._use_pme:
+            if preprocess or use_switching_function:
+                raise ValueError(
+                    "'preprocess' and 'use_switching_function' are not used "
+                    "with electrostatics='pme', which needs every MM atom, "
+                    "unswitched"
+                )
+        elif mm_charges_qm is not None:
+            raise ValueError("'mm_charges_qm' requires electrostatics='pme'")
 
     def to(self, *args, **kwargs):
         """
@@ -618,6 +694,7 @@ class EMLE(_torch.nn.Module):
         theta: Optional[Tensor],
         A_thole: Tensor,
         cell: Tensor,
+        mm_charges_qm: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Internal method to calculate the static and induced energies with
@@ -645,7 +722,12 @@ class EMLE(_torch.nn.Module):
                     - Q_QM^2 pi / (2 V beta^2)
 
         to the static energy, and -grad(phi_img) to the field inducing the
-        dipoles.
+        dipoles. With the MM charges of the QM atoms, q_mm_i, their energy
+        in the field of the MM charges,
+
+            sum_i q_mm_i phi_i - Q_QM,MM Q_MM pi / (V beta^2),
+
+        is subtracted from the static energy.
 
         Parameters
         ----------
@@ -671,6 +753,10 @@ class EMLE(_torch.nn.Module):
 
         cell: torch.Tensor (N_BATCH, 3, 3)
             The cell vectors in bohr.
+
+        mm_charges_qm: Optional[torch.Tensor] (N_BATCH, N_QM_ATOMS)
+            The MM charges of the QM atoms, whose energy with the MM charges
+            is subtracted from the static energy.
 
         Returns
         -------
@@ -719,6 +805,12 @@ class EMLE(_torch.nn.Module):
         )
         E_static = E_static + (q_val * (fields["phi_val"] - fields["phi"])).sum(1)
         E_static = E_static - Q_qm * self._charges_mm.sum(1) * background
+        if mm_charges_qm is not None:
+            q_mm_qm = mm_charges_qm * mask.to(mm_charges_qm.dtype)
+            E_static = E_static - (
+                (q_mm_qm * fields["phi"]).sum(1)
+                - q_mm_qm.sum(1) * self._charges_mm.sum(1) * background
+            )
 
         grad = fields["grad"]
         field = fields["field_damped"]
@@ -774,6 +866,7 @@ class EMLE(_torch.nn.Module):
         external_params: Optional[Dict[str, Tensor]] = None,
         preprocess: bool = False,
         use_switching_function: bool = False,
+        mm_charges_qm: Optional[Tensor] = None,
     ) -> Tensor:
         """
         Computes the static and induced EMLE energy components.
@@ -846,6 +939,16 @@ class EMLE(_torch.nn.Module):
             function.
             Requires 'cutoff' to have been set when the model was created.
 
+        mm_charges_qm: Optional[torch.Tensor] (N_QM_ATOMS,) or (BATCH, N_QM_ATOMS)
+            With electrostatics="pme" only: the MM charges of the QM atoms.
+            If given, the Coulomb energy between them and every periodic
+            image of the MM charges, from the same Ewald sum as the
+            embedding, is subtracted from the static energy. This is for a
+            subtractive embedding, where the MM force field's PME also
+            includes the MM charges of the QM atoms (e.g. Sire). With
+            'qm_images', the interactions of these charges with the images
+            of the QM region are not subtracted.
+
         Returns
         -------
 
@@ -877,18 +980,29 @@ class EMLE(_torch.nn.Module):
             else:
                 raise TypeError("'cell' must be of type 'torch.Tensor'")
 
+        self._check_pme_options(preprocess, use_switching_function, mm_charges_qm)
         if self._use_pme:
             # Every MM charge is kept, and any image will do: only the QM
             # region needs to be whole.
             if cell is None:
                 raise ValueError("A cell is required with electrostatics='pme'")
             self._xyz_qm = _make_whole(self._xyz_qm, cell)
-            if not self._box_warned:
-                if _box_too_small(
-                    self._atomic_numbers, self._xyz_qm, cell, self._pme_cutoff
-                ):
-                    _warn_box_too_small()
-                    self._box_warned = True
+            if _box_too_small(
+                self._atomic_numbers, self._xyz_qm, cell, self._pme_cutoff
+            ):
+                raise ValueError(
+                    "The cell is too small for 'pme_cutoff': half its smallest "
+                    "perpendicular width must be longer than 'pme_cutoff' plus "
+                    "the radius of the QM region, or MM atoms within the "
+                    "cutoff can be missed. Use a shorter 'pme_cutoff' (the "
+                    "grid then gets finer) or a larger cell."
+                )
+            if mm_charges_qm is not None:
+                if mm_charges_qm.ndim == 1:
+                    mm_charges_qm = mm_charges_qm.unsqueeze(0)
+                mm_charges_qm = mm_charges_qm.to(
+                    dtype=self._xyz_qm.dtype, device=self._xyz_qm.device
+                ).expand(batch_size, -1)
         else:
             # Pre-process the coordinates and apply the switching function.
             self._xyz_qm, self._xyz_mm, self._charges_mm = _apply_cutoff(
@@ -983,7 +1097,14 @@ class EMLE(_torch.nn.Module):
         if self._use_pme:
             assert cell is not None
             energy = self._pme_energy(
-                q_core, q_val, s, mu, theta, A_thole, cell * ANGSTROM_TO_BOHR
+                q_core,
+                q_val,
+                s,
+                mu,
+                theta,
+                A_thole,
+                cell * ANGSTROM_TO_BOHR,
+                mm_charges_qm,
             )
             if not _torch.jit.is_scripting():
                 self._check_pme(theta is not None)
