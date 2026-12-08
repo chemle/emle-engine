@@ -1779,6 +1779,33 @@ def test_ani2x_capturable_buffers():
     assert "_elem_idx_map" not in model.state_dict()
 
 
+@pytest.mark.parametrize("dense_aev", [False, True])
+def test_ani2x_float_keeps_model(dense_aev):
+    """
+    Check that ANI2xEMLE.float() keeps a user-supplied ANI2x model.
+    """
+    from torchani.models import ANI2x
+
+    ani2x = ANI2x(periodic_table_index=True, model_index=3).to(device)
+    model = ANI2xEMLE(
+        ani2x_model=ani2x, device=device, dtype=torch.float64, dense_aev=dense_aev
+    ).float()
+    assert not model._cuaev
+
+    numbers = torch.tensor([8, 1, 1], device=device)
+    xyz_qm = torch.tensor(
+        [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]], device=device
+    )
+    charges_mm = torch.tensor([-0.834], device=device)
+    xyz_mm = torch.tensor([[2.8, 0.0, 0.0]], device=device)
+
+    with torch.no_grad():
+        energy = model(numbers, charges_mm, xyz_qm, xyz_mm)[0]
+        expected = ani2x.float()((numbers[None], xyz_qm[None])).energies[0]
+    assert energy.dtype == torch.float32
+    assert torch.allclose(energy, expected, rtol=0.0, atol=1e-5)
+
+
 @pytest.mark.parametrize("script", [False, True])
 def test_ani2x_capturable_elements(script, atomic_numbers, charges_mm, xyz_qm, xyz_mm):
     """
@@ -1871,15 +1898,28 @@ def test_ani2x_cuda_graph(
 @pytest.mark.parametrize("use_fused_ops", [False, True])
 @pytest.mark.parametrize("preprocess", [False, True])
 @pytest.mark.parametrize("script", [False, True])
+@pytest.mark.parametrize("no_mm", [False, True])
 def test_mace_cuda_graph(
-    joint, use_fused_ops, preprocess, script, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+    joint,
+    use_fused_ops,
+    preprocess,
+    script,
+    no_mm,
+    atomic_numbers,
+    charges_mm,
+    xyz_qm,
+    xyz_mm,
 ):
     """
     Check that MACEEMLE and MACEEMLEJoint models with a dense graph can be
     captured in a CUDA graph, with or without TorchScript, and that replaying
     the graph for new coordinates gives the same energy and forces as the
-    standard model.
+    standard model, including with no MM atoms (the in vacuo energy only).
     """
+    if no_mm:
+        if use_fused_ops or preprocess:
+            pytest.skip("Fused operators and pre-processing only act on MM atoms")
+        charges_mm, xyz_mm = charges_mm[:0], xyz_mm[:0]
     if use_fused_ops:
         _require_fused_ops("cuda")
     device = torch.device("cuda")
@@ -1907,10 +1947,12 @@ def test_mace_cuda_graph(
 
     x = xyz_qm.detach().clone().to(device).requires_grad_(True)
     y = xyz_mm.detach().clone().to(device).requires_grad_(True)
+    # With no MM atoms, the MM positions aren't used.
+    n_inputs = 1 if no_mm else 2
 
     def step():
         energy = model(z, q, x, y, cell, 0, preprocess, preprocess).sum()
-        return (energy,) + torch.autograd.grad(energy, (x, y))
+        return (energy,) + torch.autograd.grad(energy, (x, y)[:n_inputs])
 
     # Warm up on a side stream, as required before capture.
     stream = torch.cuda.Stream()
@@ -1934,7 +1976,7 @@ def test_mace_cuda_graph(
     y_ref = y.detach().clone().requires_grad_(True)
     energy = reference(z, q, x_ref, y_ref, cell, 0, preprocess, preprocess)
     energy = energy.sum()
-    expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref))
+    expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref)[:n_inputs])
     for a, b in zip(outputs, expected):
         assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
 
@@ -2109,3 +2151,134 @@ def test_emle_mace_static_multipoles_follow_model():
     assert model.max_static_L == 0
     with pytest.raises(ValueError, match="only predicts dipoles"):
         MACEEMLEJoint(mace_model=MACE_EMLE_MODEL, static_multipoles="quadrupoles")
+
+
+def _write_aev_species_model(params, species_index, zid_map, filename):
+    """
+    Write a copy of an EMLE model whose AEV species k is AEV species
+    species_index[k] of the original model, and EMLE species i is AEV species
+    zid_map[i]. The AEV channels that are dropped must be unused.
+    """
+    import scipy.io
+
+    n_old = int(params["computer_n_species"])
+    n = len(species_index)
+    old_pairs = {
+        tuple(pair): i
+        for i, pair in enumerate(torch.triu_indices(n_old, n_old).T.tolist())
+    }
+
+    # The channel of the original layout for each channel of the new one.
+    index = []
+    for k in species_index:
+        index += range(16 * k, 16 * (k + 1))
+    for a, c in torch.triu_indices(n, n).T.tolist():
+        pair = old_pairs[tuple(sorted((species_index[a], species_index[c])))]
+        start = 16 * n_old + 32 * pair
+        index += range(start, start + 32)
+    index = numpy.array(index)
+
+    mask = params["aev_mask"].astype(bool)
+    new_mask = mask[index]
+    assert new_mask.sum() == mask.sum()
+    position = numpy.cumsum(mask) - 1
+
+    new_params = {k: v for k, v in params.items() if not k.startswith("__")}
+    new_params["aev_mask"] = new_mask
+    new_params["ref_aev"] = params["ref_aev"][..., position[index[new_mask]]]
+    new_params["computer_n_species"] = n
+    new_params["zid_map"] = numpy.array(list(zid_map) + [-1])
+    scipy.io.savemat(filename, new_params)
+
+
+@pytest.fixture(scope="module")
+def aev_species_models(tmp_path_factory):
+    """
+    Equivalent copies of the default model with 5 AEV species, and with
+    permuted AEV species.
+    """
+    import scipy.io
+    from emle._resources import _fetch_default_model
+
+    params = scipy.io.loadmat(_fetch_default_model(), squeeze_me=True)
+    assert int(params["computer_n_species"]) == 7
+
+    # EMLE species i is AEV species perm[i] in the permuted model.
+    perm = [3, 0, 4, 1, 2]
+    models = {
+        "five": ([0, 1, 2, 3, 4], [0, 1, 2, 3, 4]),
+        "permuted": ([perm.index(k) for k in range(5)], perm),
+    }
+    directory = tmp_path_factory.mktemp("aev_species")
+    filenames = []
+    for name, (species_index, zid_map) in models.items():
+        filename = str(directory / f"{name}.mat")
+        _write_aev_species_model(params, species_index, zid_map, filename)
+        filenames.append(filename)
+    return filenames
+
+
+@pytest.mark.parametrize("dense_aev", [False, True])
+def test_ani2x_aev_species(aev_species_models, dense_aev):
+    """
+    Check that EMLE and ANI2xEMLE give the same embedding energy as the
+    default model for equivalent models with fewer AEV species than ANI2x, and
+    with permuted AEV species, so that the ANI2x AEVs are mapped to the feature
+    layout of the EMLE model and the zid_map of the model is used.
+    """
+    dtype = torch.float64
+    device = torch.device("cpu")
+    z = torch.tensor(numpy.load("tests/input/atomic_numbers.npy"))
+    xyz_qm = torch.tensor(numpy.load("tests/input/xyz_qm.npy"), dtype=dtype)
+    xyz_mm = torch.tensor(numpy.load("tests/input/xyz_mm.npy"), dtype=dtype)
+    charges_mm = torch.tensor(numpy.load("tests/input/charges_mm.npy"), dtype=dtype)
+    inputs = (z, charges_mm, xyz_qm, xyz_mm)
+
+    with torch.no_grad():
+        expected = EMLE(device=device, dtype=dtype)(*inputs)
+        for filename in aev_species_models:
+            energy = EMLE(model=filename, device=device, dtype=dtype)(*inputs)
+            assert torch.allclose(energy, expected, rtol=1e-10, atol=1e-12)
+
+            model = ANI2xEMLE(
+                emle_model=filename, device=device, dtype=dtype, dense_aev=dense_aev
+            )
+            energy = model(*inputs)[1:]
+            assert torch.allclose(energy, expected, rtol=1e-8, atol=1e-10)
+
+
+def test_ani2x_aev_species_mismatch(tmp_path):
+    """
+    Check that ANI2xEMLE rejects a model whose AEV mask doesn't match its
+    number of AEV species.
+    """
+    import scipy.io
+    from emle._resources import _fetch_default_model
+
+    params = scipy.io.loadmat(_fetch_default_model(), squeeze_me=True)
+    params = {k: v for k, v in params.items() if not k.startswith("__")}
+    params["computer_n_species"] = 6
+    params["zid_map"] = numpy.array([0, 1, 2, 3, 4, 5, -1])
+    filename = str(tmp_path / "mismatch.mat")
+    scipy.io.savemat(filename, params)
+
+    with pytest.raises(ValueError, match="AEV mask"):
+        ANI2xEMLE(emle_model=filename, device=torch.device("cpu"))
+
+
+def test_ani2x_aev_species_shared(tmp_path):
+    """
+    Check that ANI2xEMLE rejects a model that puts two elements in the same
+    AEV species, since ANI2x keeps each element in its own AEV block.
+    """
+    import scipy.io
+    from emle._resources import _fetch_default_model
+
+    params = scipy.io.loadmat(_fetch_default_model(), squeeze_me=True)
+    params = {k: v for k, v in params.items() if not k.startswith("__")}
+    params["zid_map"] = numpy.array([0, 1, 2, 3, 3, -1])
+    filename = str(tmp_path / "shared.mat")
+    scipy.io.savemat(filename, params)
+
+    with pytest.raises(ValueError, match="same AEV species"):
+        ANI2xEMLE(emle_model=filename, device=torch.device("cpu"))
