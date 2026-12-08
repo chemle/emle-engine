@@ -282,13 +282,14 @@ class EMLE(_torch.nn.Module):
         # Create an AEV calculator to perform the feature calculations.
         from ._emle_aev_computer import EMLEAEVComputer
 
+        num_species = int(params.get("computer_n_species", len(n_ref)))
         if create_aev_calculator:
-            num_species = params.get("computer_n_species", len(n_ref))
             if not isinstance(dense_aev, bool):
                 raise TypeError("'dense_aev' must be of type 'bool'")
             emle_aev_computer = EMLEAEVComputer(
                 mask=aev_mask,
                 num_species=num_species,
+                zid_map=params.get("zid_map"),
                 device=device,
                 dtype=dtype,
                 dense=dense_aev,
@@ -297,6 +298,7 @@ class EMLE(_torch.nn.Module):
         else:
             emle_aev_computer = EMLEAEVComputer(
                 is_external=True,
+                num_species=num_species,
                 mask=aev_mask,
                 zid_map=params.get("zid_map"),
                 device=device,
