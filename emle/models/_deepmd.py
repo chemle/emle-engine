@@ -15,10 +15,11 @@ from typing import Final, List, Optional, Tuple, Union
 from torch import Tensor
 
 from ._emle import EMLE as _EMLE
+from ._emle import _PMEWrapper
 from ._utils import _apply_cutoff
 
 
-class DeePMDEMLE(_torch.nn.Module):
+class DeePMDEMLE(_PMEWrapper, _torch.nn.Module):
     """
     Combined DeePMD and EMLE model. Predicts the in vacuo DeePMD energy along
     with the static and induced EMLE energy components.
@@ -40,7 +41,6 @@ class DeePMDEMLE(_torch.nn.Module):
         "cutoff",
         "switch_width",
         "pme_overflow",
-        "pme_capacity",
     ]
 
     def __init__(
@@ -318,37 +318,6 @@ class DeePMDEMLE(_torch.nn.Module):
         """
         return self._emle.switch_width
 
-    @property
-    def pme_overflow(self):
-        """
-        Whether the real-space PME sum has left out any MM atoms within
-        'pme_cutoff' (see emle.models.EMLE.pme_overflow).
-        """
-        return self._emle.pme_overflow
-
-    @property
-    def pme_capacity(self):
-        """
-        The number of MM atoms in the real-space PME sum, or 0 if it has not
-        been set yet (see emle.models.EMLE.pme_capacity).
-        """
-        return self._emle.pme_capacity
-
-    @_torch.jit.export
-    def reset_pme(self, capacity: int = 0):
-        """
-        Forget the PME grid and the capacity of the real-space sum, and clear
-        pme_overflow (see emle.models.EMLE.reset_pme).
-
-        Parameters
-        ----------
-
-        capacity: int
-            The number of MM atoms in the real-space sum. If 0, it is set
-            on the next call.
-        """
-        self._emle.reset_pme(capacity)
-
     @_torch.jit.unused
     def set_cutoff(self, cutoff, switch_width=None):
         """
@@ -491,12 +460,8 @@ class DeePMDEMLE(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
-        # Check the options, and batch the MM charges of the QM atoms.
+        # Check the options before the cutoff is applied.
         self._emle._check_pme_options(preprocess, use_switching_function, mm_charges_qm)
-        if mm_charges_qm is not None:
-            if mm_charges_qm.ndim == 1:
-                mm_charges_qm = mm_charges_qm.unsqueeze(0)
-            mm_charges_qm = mm_charges_qm.expand(atomic_numbers.shape[0], -1)
 
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(

@@ -128,7 +128,10 @@ from ._utils import _can_sync, _cell_and_inverse, _det
 
 
 def _fft_size(n: int) -> int:
-    """The smallest size >= n whose only prime factors are 2, 3, 5 and 7."""
+    """
+    The smallest size >= n whose only prime factors are 2, 3, 5 and 7, for
+    which FFTs are fast.
+    """
     smooth = False
     while not smooth:
         m = n
@@ -226,7 +229,9 @@ def _interaction_tensors() -> Tuple[
 
 
 def _double_factorial(n: int) -> float:
-    """(2n - 1)!!"""
+    """
+    The double factorial (2n - 1)!!, which is 1 for n = 0.
+    """
     result = 1.0
     for k in range(1, 2 * n, 2):
         result *= k
@@ -423,12 +428,10 @@ class PMEElectrostatics(_torch.nn.Module):
             Cell vectors (rows) in bohr. The cutoff plus the radius of the
             QM region (the largest distance of a QM atom from its centre)
             must be shorter than half the smallest perpendicular width of
-            the cell. The MM atoms are re-imaged about the QM centre, so
-            otherwise the image within the cutoff of a QM atom can be
-            missed. This also keeps every QM image beyond the cutoff (which
-            needs the cutoff plus the diameter to be shorter than the
-            width), so the QM images need nothing more. It is not checked
-            here.
+            the cell, or the image of an MM atom within the cutoff can be
+            missed (the MM atoms are imaged about the QM centre). This also
+            keeps the QM images beyond the cutoff. It is an error, checked
+            whenever a host sync is allowed.
 
         need_hessian: bool
             Whether to compute the Hessian of the potentials (for
@@ -477,7 +480,10 @@ class PMEElectrostatics(_torch.nn.Module):
         distance = distance.masked_fill(~mask.unsqueeze(-1), float("inf")).min(1).values
 
         if self._grid[0] == 0 or self._capacity == 0 or _can_sync(xyz_qm):
-            self._update(cell, distance)
+            radius = (
+                _torch.linalg.norm((xyz_qm - centre.unsqueeze(1)).detach(), dim=-1) * m
+            )
+            self._update(cell, radius.max(1).values, distance)
 
         near = self._near(
             xyz_qm,
@@ -640,19 +646,19 @@ class PMEElectrostatics(_torch.nn.Module):
     @_torch.jit.export
     def reset(self, capacity: int = 0):
         """
-        Forget the grid and the capacity of the near part, so that they are
-        set again from the next call, and clear 'overflow'. Use this before
-        a model is used for another system or a very different cell, before
-        (re)capturing it in a CUDA graph after 'overflow', or before saving
-        it.
+        Forget the grid and the number of MM atoms in the near part (its
+        capacity), so that the next call sets them again, and clear
+        'overflow'. Both are set on the first call and grow whenever a host
+        sync is allowed, but never shrink, and they are saved with a
+        scripted model. Reset before using the model for another system or
+        a much smaller cell, before saving it, or after 'overflow'. Then
+        call it once outside a CUDA graph before capturing it again.
 
         Parameters
         ----------
 
         capacity: int
-            The number of MM atoms in the near part. If 0, it is set on the
-            next call from the number within the cutoff. Either way, it grows
-            on that call if it is too small.
+            The least capacity, or 0 to set it from the next call alone.
         """
         if capacity < 0:
             raise ValueError("'capacity' must not be negative")
@@ -660,45 +666,88 @@ class PMEElectrostatics(_torch.nn.Module):
         self._capacity = capacity
         self.overflow.zero_()
 
-    @_torch.jit.export
-    def capacity(self) -> int:
-        """The number of MM atoms in the near part, or 0 if not yet set."""
-        return self._capacity
-
-    def _update(self, cell: Tensor, distance: Tensor):
+    def _update(self, cell: Tensor, radius: Tensor, distance: Tensor):
         """
-        Set the grid and the capacity of the near part, or grow them: the
+        Check that the cell is large enough for the cutoff and the QM region
+        (see forward), then set the grid and the capacity, or grow them: the
         grid if the cell needs a finer one than 'spacing' allows along any
         axis, and the capacity if as many MM atoms are within the cutoff as
         it holds. Neither shrinks, so that a slowly changing cell or
-        environment does not keep changing the shapes. Needs a host sync.
+        environment does not keep changing the shapes. This needs one host
+        sync.
+
+        Parameters
+        ----------
+
+        cell: torch.Tensor (N_BATCH, 3, 3)
+            Cell vectors (rows) in bohr.
+
+        radius: torch.Tensor (N_BATCH,)
+            The largest distance of a QM atom from the centre of the QM
+            region, in bohr.
+
+        distance: torch.Tensor (N_BATCH, N_MM_ATOMS)
+            The distance of each MM atom from the nearest QM atom, in bohr.
         """
-        lengths = (cell.detach() ** 2).sum(-1).sqrt().max(0).values
-        count = (distance < self._cutoff).sum(1).max().to(lengths.dtype)
-        values: List[float] = _torch.cat([lengths, count.unsqueeze(0)]).tolist()
+        cell = cell.detach()
+        a, b, c = cell[:, 0], cell[:, 1], cell[:, 2]
+        areas = _torch.stack(
+            [
+                _torch.linalg.norm(_torch.linalg.cross(b, c), dim=-1),
+                _torch.linalg.norm(_torch.linalg.cross(c, a), dim=-1),
+                _torch.linalg.norm(_torch.linalg.cross(a, b), dim=-1),
+            ]
+        )
+        half_width = 0.5 * _det(cell).abs() / areas.max(0).values
+        # Written so that a singular cell (NaN width) is too small.
+        too_small = (~(self._cutoff + radius < half_width)).any()
+        lengths = (cell**2).sum(-1).sqrt().max(0).values
+        n_within = (distance < self._cutoff).sum(1).max()
+        on_host: List[float] = _torch.cat(
+            [lengths, _torch.stack([n_within, too_small]).to(lengths.dtype)]
+        ).tolist()
+
+        if on_host[4] != 0.0:
+            raise ValueError(
+                "The cell is too small for 'pme_cutoff': half its smallest "
+                "perpendicular width must be longer than 'pme_cutoff' plus the "
+                "radius of the QM region, or MM atoms within the cutoff can be "
+                "missed. Use a shorter 'pme_cutoff' (the grid then gets finer) "
+                "or a larger cell."
+            )
 
         grid: List[int] = []
-        grow = False
-        for a in range(3):
-            n = int(_math.ceil(values[a] / self._spacing))
-            grid.append(max(_fft_size(max(n, 2 * self._order)), self._grid[a]))
-            grow = grow or grid[a] > self._grid[a]
-        if grow:
+        for axis in range(3):
+            n = int(_math.ceil(on_host[axis] / self._spacing))
+            size = _fft_size(max(n, 2 * self._order))
+            grid.append(max(size, self._grid[axis]))
+        if grid != self._grid:
             self._set_grid(grid, cell.device, cell.dtype)
 
         n_mm = distance.shape[1]
-        n_within = int(values[3])
-        if self._capacity == 0 or (
-            n_within >= self._capacity and self._capacity < n_mm
-        ):
-            self._capacity = min(
-                n_mm, max(1, int(_math.ceil(self._headroom * n_within)))
-            )
+        count = int(on_host[3])
+        if self._capacity == 0 or (count >= self._capacity and self._capacity < n_mm):
+            self._capacity = min(n_mm, max(1, int(_math.ceil(self._headroom * count))))
 
     def _set_grid(
         self, grid: List[int], device: _torch.device, cell_dtype: _torch.dtype
     ):
-        """Set the grid size, its wave vectors and the B-spline moduli |b(k)|^2."""
+        """
+        Set the grid size, its integer wave vectors and the inverse B-spline
+        moduli, 1 / |b(m)|^2.
+
+        Parameters
+        ----------
+
+        grid: List[int]
+            The number of grid points along each cell vector.
+
+        device: torch.device
+            The device of the grid tensors.
+
+        cell_dtype: torch.dtype
+            The floating point type of the cell.
+        """
         self._grid = grid
         self._grid_size = _torch.tensor(grid, dtype=_torch.long, device=device)
 

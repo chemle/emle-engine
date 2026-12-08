@@ -657,8 +657,7 @@ def test_pme_capacity(monkeypatch):
     The capacity of the real-space sum grows when more MM atoms come within
     the cutoff than on the first call, including when none were, and a
     call with fewer MM atoms than the capacity works. Without host syncs it
-    stays fixed: the model then warns, pme_overflow is True, and reset_pme
-    recovers.
+    stays fixed: pme_overflow is then True, and reset_pme recovers.
     """
     z, q_mm, xyz_qm, xyz_mm = _inputs()
     cell = torch.eye(3, dtype=torch.float64) * 30.0
@@ -671,9 +670,9 @@ def test_pme_capacity(monkeypatch):
 
     model = EMLE(**kwargs)
     model(z, q_mm[:50], xyz_qm, xyz_mm[:50], cell=cell)
-    first = model.pme_capacity
+    first = model._pme._capacity
     assert_fresh(model(*inputs, cell=cell))
-    assert model.pme_capacity > first
+    assert model._pme._capacity > first
     assert not model.pme_overflow
 
     E = model(z, q_mm[:50], xyz_qm, xyz_mm[:50], cell=cell)
@@ -685,20 +684,19 @@ def test_pme_capacity(monkeypatch):
     model = EMLE(**kwargs)
     far = xyz_qm.mean(0) + torch.tensor([14.0, 0.0, 0.0], dtype=torch.float64)
     model(z, q_mm[:1], xyz_qm, far[None], cell=cell)
-    assert model.pme_capacity == 1
+    assert model._pme._capacity == 1
     assert_fresh(model(*inputs, cell=cell))
 
     # Without host syncs, the capacity set by the first call is kept.
     model = EMLE(**kwargs)
     model(z, q_mm[:50], xyz_qm, xyz_mm[:50], cell=cell)
     _no_sync(monkeypatch)
-    with pytest.warns(UserWarning, match="reset_pme"):
-        E = model(*inputs, cell=cell)
+    E = model(*inputs, cell=cell)
     assert model.pme_overflow
     assert (E - fresh).abs().max() > 1e-3
     monkeypatch.undo()
     model.reset_pme()
-    assert model.pme_capacity == 0
+    assert model._pme._capacity == 0
     assert not model.pme_overflow
     assert_fresh(model(*inputs, cell=cell))
 
@@ -744,9 +742,9 @@ def test_pme_reset_scripted():
     torch.jit.save(model, buffer)
     buffer.seek(0)
     loaded = torch.jit.load(buffer)
-    assert loaded._pme.capacity() == model._pme.capacity() > 0
+    assert loaded._pme._capacity == model._pme._capacity > 0
     loaded.reset_pme()
-    assert loaded._pme.capacity() == 0
+    assert loaded._pme._capacity == 0
     assert loaded._pme._grid == [0, 0, 0]
     assert torch.allclose(loaded(z, q_mm, xyz_qm, xyz_mm, cell=cell), E)
 

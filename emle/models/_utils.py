@@ -271,9 +271,21 @@ def _switching_function(
 
 def _can_sync(x: _torch.Tensor) -> bool:
     """
-    Whether a check that copies a value of 'x' to the host can be made: not
-    while a CUDA graph is being captured, and not for TorchScript models on
-    CUDA, which cannot tell whether one is.
+    Whether a check that copies a value to the host (a host sync) can be made.
+    It cannot while a CUDA graph is being captured, or for TorchScript models
+    on CUDA, which cannot tell whether one is.
+
+    Parameters
+    ----------
+
+    x: torch.Tensor
+        A tensor on the device of the check.
+
+    Returns
+    -------
+
+    bool
+        Whether a host sync can be made.
     """
     if not _torch.jit.is_scripting():
         return not (x.is_cuda and _torch.cuda.is_current_stream_capturing())

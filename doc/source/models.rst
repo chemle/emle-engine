@@ -145,20 +145,18 @@ the QM region and V the cell volume.
 
 PME keeps the shapes of all tensors fixed between calls, so it can be
 captured in a CUDA graph. They depend on the grid and on the number of MM
-atoms in the real-space sum (its capacity, ``pme_capacity``), both set on
-the first call: the capacity is 1.5 times the number of MM atoms within
-``pme_cutoff`` of the QM region. Whenever a host sync is allowed, i.e.
-outside a CUDA graph and other than for TorchScript models on CUDA, the
-grid grows if the cell needs a finer one, and the capacity if more MM atoms
-come within ``pme_cutoff``. Neither shrinks. Inside a CUDA graph they are
-fixed. If more MM atoms come within ``pme_cutoff`` than the capacity holds,
-the most distant of them are left out, and ``pme_overflow`` becomes
-``True``. Reading it needs a host sync, so check it between replays (for
-example every few hundred steps), then call ``reset_pme()``, run the model
-once outside the graph and capture it again. Since the grid and capacity
-are kept, and saved with a scripted model, also call ``reset_pme()`` before
-using a model for another system, or before saving a model that has been
-called.
+atoms in the real-space sum, 1.5 times the number within ``pme_cutoff`` of
+the QM region, both set on the first call. Whenever a host sync is allowed,
+i.e. outside a CUDA graph and other than for TorchScript models on CUDA,
+they grow if the cell needs a finer grid or more MM atoms come within
+``pme_cutoff``, but never shrink. Inside a CUDA graph they are fixed: the
+most distant MM atoms within ``pme_cutoff`` are then left out if there are
+too many, and ``pme_overflow`` becomes ``True``. Check it between replays
+(reading it needs a host sync), and if it is set call ``reset_pme()``, run
+the model once outside the graph and capture it again. The grid and the
+number of MM atoms are saved with a scripted model, so also call
+``reset_pme()`` before using a model for another system, or before saving
+one that has been called.
 
 For a subtractive embedding, in which the MM force field's PME also
 includes the MM charges of the QM atoms (as in Sire), pass those charges

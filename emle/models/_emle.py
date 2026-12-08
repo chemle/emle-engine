@@ -28,6 +28,36 @@ from ._utils import (
 )
 
 
+class _PMEWrapper:
+    """
+    The PME methods of the models that wrap an EMLE model as 'self._emle'.
+    These models must list "pme_overflow" in __jit_unused_properties__.
+    """
+
+    @property
+    def pme_overflow(self):
+        """
+        Whether the real-space PME sum has left out MM atoms within
+        'pme_cutoff' (see EMLE.pme_overflow).
+        """
+        return self._emle.pme_overflow
+
+    @_torch.jit.export
+    def reset_pme(self, capacity: int = 0):
+        """
+        Forget the PME grid and the number of MM atoms in the real-space sum,
+        and clear pme_overflow (see EMLE.reset_pme).
+
+        Parameters
+        ----------
+
+        capacity: int
+            The least number of MM atoms in the real-space sum, or 0 to set
+            it from the next call alone.
+        """
+        self._emle.reset_pme(capacity)
+
+
 class EMLE(_torch.nn.Module):
     """
     Torch model for predicting static and induced EMLE energy components.
@@ -57,7 +87,6 @@ class EMLE(_torch.nn.Module):
         "cutoff",
         "switch_width",
         "pme_overflow",
-        "pme_capacity",
     ]
 
     def __init__(
@@ -269,6 +298,13 @@ class EMLE(_torch.nn.Module):
             if mm_charges.ndim != 1:
                 raise ValueError("'mm_charges' must be a 1D array")
 
+        if not isinstance(electrostatics, str):
+            raise TypeError("'electrostatics' must be of type 'str'")
+        electrostatics = electrostatics.lower().replace(" ", "")
+        if electrostatics not in ["cutoff", "pme"]:
+            raise ValueError("'electrostatics' must be 'cutoff' or 'pme'")
+        self._use_pme = electrostatics == "pme"
+
         if switch_width is None:
             raise TypeError("'switch_width' must be of type 'float'")
         self.set_cutoff(cutoff, switch_width)
@@ -316,13 +352,6 @@ class EMLE(_torch.nn.Module):
                 )
         self._use_fused_ops = use_fused_ops
 
-        if not isinstance(electrostatics, str):
-            raise TypeError("'electrostatics' must be of type 'str'")
-        electrostatics = electrostatics.lower().replace(" ", "")
-        if electrostatics not in ["cutoff", "pme"]:
-            raise ValueError("'electrostatics' must be 'cutoff' or 'pme'")
-        self._use_pme = electrostatics == "pme"
-
         if not isinstance(qm_images, bool):
             raise TypeError("'qm_images' must be of type 'bool'")
         if qm_images and not self._use_pme:
@@ -336,11 +365,6 @@ class EMLE(_torch.nn.Module):
         if self._use_pme:
             from ._pme import PMEElectrostatics
 
-            if cutoff is not None:
-                raise ValueError(
-                    "'cutoff' is not used with electrostatics='pme', which sums "
-                    "every MM charge: set the real-space cutoff with 'pme_cutoff'"
-                )
             if not isinstance(pme_cutoff, (int, float)) or pme_cutoff <= 0:
                 raise ValueError("'pme_cutoff' must be a positive number")
             if pme_spacing is not None and (
@@ -370,7 +394,6 @@ class EMLE(_torch.nn.Module):
             self._pme = None
             self._pme_cutoff = 0.0
             self._pme_order = 0
-        self._overflow_warned = False
         self._order_warned = False
 
         if dtype is not None:
@@ -479,78 +502,44 @@ class EMLE(_torch.nn.Module):
     @property
     def pme_overflow(self):
         """
-        Whether the real-space PME sum has left out any MM atoms within
+        Whether the real-space PME sum has left out MM atoms within
         'pme_cutoff' since the model was created or reset_pme was called.
-        The sum runs over a fixed number of MM atoms (its capacity), so that
-        the shapes stay fixed: 1.5 times the number within 'pme_cutoff' when
-        it is set. It grows whenever a host sync is allowed, so this can only
-        happen inside a CUDA graph, or for TorchScript models on CUDA. If it
-        is True, call reset_pme, then capture the model again. Reading it
-        needs a host sync. For a TorchScript model, read 'model._pme.overflow'.
+        Elsewhere the sum grows to hold them, so this can only happen inside
+        a CUDA graph, or for TorchScript models on CUDA. Reading it needs a
+        host sync. For a TorchScript model, read 'model._pme.overflow'.
         """
         return self._pme is not None and bool(self._pme.overflow)
-
-    @property
-    def pme_capacity(self):
-        """
-        The number of MM atoms in the real-space PME sum, or 0 if it has not
-        been set yet (see pme_overflow).
-        """
-        return 0 if self._pme is None else self._pme.capacity()
 
     @_torch.jit.export
     def reset_pme(self, capacity: int = 0):
         """
-        Forget the PME grid and the capacity of the real-space sum, so that
-        they are set again from the next call, and clear pme_overflow. They
-        are set on the first call, and grow whenever a host sync is allowed,
-        but never shrink. They are also saved with the model. Use this when
-        a model is used for another system or a much smaller cell, after
-        pme_overflow, before capturing the model again in a CUDA graph, or
-        before saving a model that has been called. Calls to set them need a
-        host sync, so make one before capturing the model again.
+        Forget the PME grid and the number of MM atoms in the real-space sum,
+        so that the next call sets them again, and clear pme_overflow (see
+        emle.models._pme.PMEElectrostatics.reset).
 
         Parameters
         ----------
 
         capacity: int
-            The number of MM atoms in the real-space sum. If 0, it is 1.5
-            times the number within 'pme_cutoff' on the next call. Either
-            way, it grows on that call if it is too small.
+            The least number of MM atoms in the real-space sum, or 0 to set
+            it from the next call alone.
         """
         if self._use_pme:
             assert self._pme is not None
             self._pme.reset(capacity)
-            self._overflow_warned = False
 
     @_torch.jit.unused
-    def _check_pme(self, quadrupoles: bool):
+    def _warn_pme_order(self):
         """
-        Warn once if quadrupoles reach the PME sum with a B-spline order
-        below 5, and once if the real-space PME sum has left out MM atoms.
-        The second check needs a host sync, so it is skipped inside a CUDA
-        graph.
+        Warn once that static quadrupoles need a B-spline order of 5 or more
+        for continuous forces.
         """
-        if self._pme is None:
-            return
-        if quadrupoles and self._pme_order < 5 and not self._order_warned:
+        if self._pme_order < 5 and not self._order_warned:
             _warnings.warn(
                 "Forces on static quadrupoles need 'pme_order' of 5 or more "
                 f"for continuous forces, but it is {self._pme_order}"
             )
             self._order_warned = True
-        if self._overflow_warned:
-            return
-        overflow = self._pme.overflow
-        if overflow.is_cuda and _torch.cuda.is_current_stream_capturing():
-            return
-        if bool(overflow):
-            _warnings.warn(
-                "More MM atoms have been within 'pme_cutoff' of the QM region "
-                "than the real-space PME sum holds, so it has left out the most "
-                "distant of them. Call reset_pme and capture the model again."
-            )
-            self._overflow_warned = True
 
     @_torch.jit.unused
     def set_cutoff(self, cutoff, switch_width=None):
@@ -569,10 +558,10 @@ class EMLE(_torch.nn.Module):
             requested) scales the MM charges smoothly to zero. If None, the
             current value is kept.
         """
-        if getattr(self, "_use_pme", False) and cutoff is not None:
+        if self._use_pme and cutoff is not None:
             raise ValueError(
                 "'cutoff' is not used with electrostatics='pme', which sums "
-                "every MM charge"
+                "every MM charge: set the real-space cutoff with 'pme_cutoff'"
             )
         if cutoff is not None:
             if not isinstance(cutoff, (int, float)):
@@ -987,16 +976,6 @@ class EMLE(_torch.nn.Module):
             if cell is None:
                 raise ValueError("A cell is required with electrostatics='pme'")
             self._xyz_qm = _make_whole(self._xyz_qm, cell)
-            if _box_too_small(
-                self._atomic_numbers, self._xyz_qm, cell, self._pme_cutoff
-            ):
-                raise ValueError(
-                    "The cell is too small for 'pme_cutoff': half its smallest "
-                    "perpendicular width must be longer than 'pme_cutoff' plus "
-                    "the radius of the QM region, or MM atoms within the "
-                    "cutoff can be missed. Use a shorter 'pme_cutoff' (the "
-                    "grid then gets finer) or a larger cell."
-                )
             if mm_charges_qm is not None:
                 if mm_charges_qm.ndim == 1:
                     mm_charges_qm = mm_charges_qm.unsqueeze(0)
@@ -1106,8 +1085,8 @@ class EMLE(_torch.nn.Module):
                 cell * ANGSTROM_TO_BOHR,
                 mm_charges_qm,
             )
-            if not _torch.jit.is_scripting():
-                self._check_pme(theta is not None)
+            if theta is not None and not _torch.jit.is_scripting():
+                self._warn_pme_order()
             return energy
 
         if self._use_fused_ops:

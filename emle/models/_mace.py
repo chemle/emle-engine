@@ -16,6 +16,7 @@ import warnings as _warnings
 from typing import Dict, Final, List, Optional, Tuple, Union
 
 from ._emle import EMLE as _EMLE
+from ._emle import _PMEWrapper
 from ._utils import _apply_cutoff, _check_elements, _get_neighbor_pairs
 from ._utils import _STATIC_MULTIPOLES
 from ._utils import _sanitize_alpha_mode, _sanitize_static_multipoles
@@ -196,7 +197,7 @@ def _charge_tensor(
     return charge.reshape(1).to(dtype=dtype, device=device)
 
 
-class MACEEMLE(_torch.nn.Module):
+class MACEEMLE(_PMEWrapper, _torch.nn.Module):
     """
     Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with
     static and induced EMLE energy components.
@@ -214,7 +215,6 @@ class MACEEMLE(_torch.nn.Module):
         "cutoff",
         "switch_width",
         "pme_overflow",
-        "pme_capacity",
     ]
 
     def __init__(
@@ -555,37 +555,6 @@ class MACEEMLE(_torch.nn.Module):
         """
         return self._emle.switch_width
 
-    @property
-    def pme_overflow(self):
-        """
-        Whether the real-space PME sum has left out any MM atoms within
-        'pme_cutoff' (see emle.models.EMLE.pme_overflow).
-        """
-        return self._emle.pme_overflow
-
-    @property
-    def pme_capacity(self):
-        """
-        The number of MM atoms in the real-space PME sum, or 0 if it has not
-        been set yet (see emle.models.EMLE.pme_capacity).
-        """
-        return self._emle.pme_capacity
-
-    @_torch.jit.export
-    def reset_pme(self, capacity: int = 0):
-        """
-        Forget the PME grid and the capacity of the real-space sum, and clear
-        pme_overflow (see emle.models.EMLE.reset_pme).
-
-        Parameters
-        ----------
-
-        capacity: int
-            The number of MM atoms in the real-space sum. If 0, it is set
-            on the next call.
-        """
-        self._emle.reset_pme(capacity)
-
     @_torch.jit.unused
     def set_cutoff(self, cutoff, switch_width=None):
         """
@@ -743,7 +712,8 @@ class MACEEMLE(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
-        # Check the options, and batch the MM charges of the QM atoms.
+        # Check the options, and batch the MM charges of the QM atoms, which
+        # are passed to EMLE one batch element at a time.
         self._emle._check_pme_options(preprocess, use_switching_function, mm_charges_qm)
         if mm_charges_qm is not None:
             if mm_charges_qm.ndim == 1:
@@ -921,7 +891,7 @@ class MACEEMLE(_torch.nn.Module):
         )
 
 
-class MACEEMLEJoint(_torch.nn.Module):
+class MACEEMLEJoint(_PMEWrapper, _torch.nn.Module):
     """
     Combined MACE and EMLE model. Predicts the in vacuo MACE energy along with
     static and induced EMLE energy components from a single MACE EqGNN.
@@ -939,7 +909,6 @@ class MACEEMLEJoint(_torch.nn.Module):
         "cutoff",
         "switch_width",
         "pme_overflow",
-        "pme_capacity",
     ]
 
     def __init__(
@@ -1363,37 +1332,6 @@ class MACEEMLEJoint(_torch.nn.Module):
         """
         return self._emle.switch_width
 
-    @property
-    def pme_overflow(self):
-        """
-        Whether the real-space PME sum has left out any MM atoms within
-        'pme_cutoff' (see emle.models.EMLE.pme_overflow).
-        """
-        return self._emle.pme_overflow
-
-    @property
-    def pme_capacity(self):
-        """
-        The number of MM atoms in the real-space PME sum, or 0 if it has not
-        been set yet (see emle.models.EMLE.pme_capacity).
-        """
-        return self._emle.pme_capacity
-
-    @_torch.jit.export
-    def reset_pme(self, capacity: int = 0):
-        """
-        Forget the PME grid and the capacity of the real-space sum, and clear
-        pme_overflow (see emle.models.EMLE.reset_pme).
-
-        Parameters
-        ----------
-
-        capacity: int
-            The number of MM atoms in the real-space sum. If 0, it is set
-            on the next call.
-        """
-        self._emle.reset_pme(capacity)
-
     @_torch.jit.unused
     def set_cutoff(self, cutoff, switch_width=None):
         """
@@ -1553,7 +1491,8 @@ class MACEEMLEJoint(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
-        # Check the options, and batch the MM charges of the QM atoms.
+        # Check the options, and batch the MM charges of the QM atoms, which
+        # are passed to EMLE one batch element at a time.
         self._emle._check_pme_options(preprocess, use_switching_function, mm_charges_qm)
         if mm_charges_qm is not None:
             if mm_charges_qm.ndim == 1:
