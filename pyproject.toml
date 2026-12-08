@@ -141,7 +141,6 @@ ambertools = "*"
 [tool.pixi.feature.dev.dependencies]
 cxx-compiler = "*"
 ninja = "*"
-openmm = ">=8.1"
 pytest = "*"
 ruff = "*"
 

@@ -95,66 +95,19 @@ def test_pme_fields():
         assert (value - ref).abs().max() < 2e-6 * ref.abs().max()
 
 
-@pytest.mark.parametrize("triclinic", [False, True])
-def test_pme_openmm(triclinic):
+@pytest.mark.parametrize("box", ["cubic", "triclinic"])
+def test_pme_openmm(box):
     """
     The QM/MM energy of point charges, and the forces on the QM atoms, match
-    the PME of OpenMM, in a rectangular and a triclinic cell. With OpenMM,
-    the QM/MM energy is that of all the charges minus those of the QM and MM
-    charges alone, which removes the QM-QM and MM-MM terms.
+    the PME of OpenMM, in a rectangular and a triclinic cell. The inputs and
+    OpenMM's values are in tests/input/pme_openmm.npz, made with OpenMM 8.6.1
+    by tests/input/pme_openmm.py, which describes them.
     """
-    openmm = pytest.importorskip("openmm")
-
-    BOHR_TO_NM = 0.052917721090380
-    HARTREE_TO_KJ_MOL = 2625.4996394799
-
-    L, xyz_qm, xyz_mm, q_mm = _random_box()
-    cell = torch.diag(L)
-    if triclinic:
-        # In OpenMM's reduced form.
-        cell = torch.tensor(
-            [[26.0, 0.0, 0.0], [8.0, 25.0, 0.0], [-9.0, 7.0, 27.0]], dtype=L.dtype
-        )
-        xyz_mm = (xyz_mm / L) @ cell
-        xyz_qm = xyz_qm - L / 2 + cell.sum(0) / 2
-    q_qm = torch.randn(xyz_qm.shape[0], dtype=xyz_qm.dtype) + 0.1
-    n_qm = len(q_qm)
-
-    system = openmm.System()
-    system.setDefaultPeriodicBoxVectors(
-        *[openmm.Vec3(*row) for row in (cell * BOHR_TO_NM).tolist()]
-    )
-    force = openmm.NonbondedForce()
-    force.setNonbondedMethod(openmm.NonbondedForce.PME)
-    force.setCutoffDistance(9.0 * BOHR_TO_NM)
-    force.setEwaldErrorTolerance(1e-6)
-    for q in torch.cat([q_qm, q_mm]).tolist():
-        system.addParticle(1.0)
-        force.addParticle(q, 1.0, 0.0)
-    system.addForce(force)
-    context = openmm.Context(
-        system,
-        openmm.VerletIntegrator(1.0),
-        openmm.Platform.getPlatformByName("Reference"),
-    )
-    context.setPositions((torch.cat([xyz_qm, xyz_mm]) * BOHR_TO_NM).tolist())
-
-    def energy_and_qm_forces(charges):
-        """Energy in Hartree and forces on the QM atoms in Hartree / bohr."""
-        for i, q in enumerate(charges.tolist()):
-            force.setParticleParameters(i, q, 1.0, 0.0)
-        force.updateParametersInContext(context)
-        state = context.getState(getEnergy=True, getForces=True)
-        energy = state.getPotentialEnergy()._value / HARTREE_TO_KJ_MOL
-        forces = torch.tensor(state.getForces(asNumpy=True)._value[:n_qm])
-        return energy, forces * BOHR_TO_NM / HARTREE_TO_KJ_MOL
-
-    zero_qm, zero_mm = torch.zeros_like(q_qm), torch.zeros_like(q_mm)
-    E_all, F_all = energy_and_qm_forces(torch.cat([q_qm, q_mm]))
-    E_qm, F_qm = energy_and_qm_forces(torch.cat([q_qm, zero_mm]))
-    E_mm, _ = energy_and_qm_forces(torch.cat([zero_qm, q_mm]))
-    E_ref = E_all - E_qm - E_mm
-    F_ref = F_all - F_qm
+    data = numpy.load("tests/input/pme_openmm.npz")
+    cell, xyz_qm, xyz_mm, q_qm, q_mm, E_ref, F_ref = [
+        torch.tensor(data[f"{box}_{name}"])
+        for name in ["cell", "xyz_qm", "xyz_mm", "q_qm", "q_mm", "energy", "forces"]
+    ]
 
     mesh = PMEElectrostatics(cutoff=9.0, order=6, tolerance=1e-6).double()
     out = _fields(mesh, xyz_qm, xyz_mm, q_mm, cell)
