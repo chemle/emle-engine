@@ -245,7 +245,6 @@ class EMLECompiler:
             from .models import MACEEMLEJoint
 
             return MACEEMLEJoint(
-                emle_model=model,
                 emle_method=method,
                 alpha_mode=alpha_mode,
                 mm_charges=mm_charges,
