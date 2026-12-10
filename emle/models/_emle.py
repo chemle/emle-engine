@@ -214,7 +214,9 @@ class EMLE(_torch.nn.Module):
             a CUDA graph. They are compiled on first use, which requires a C++
             compiler and, for CUDA, a CUDA toolkit (CUDA_HOME). Only first
             derivatives are supported. A scripted model that uses them can
-            only be loaded in a Python process that has loaded them.
+            only be loaded in a Python process that has loaded them. On CUDA,
+            the AEVs, their gradients and the PME charge grid are summed with
+            atomic additions, so results can differ between runs by rounding.
 
         electrostatics: str
             How the QM/MM electrostatics are summed. Options are:

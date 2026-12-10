@@ -17,6 +17,19 @@ the run-time compilation.
 Once loaded, the operators are registered with PyTorch's dispatcher, so
 TorchScript models that use them work in this process (including from C++,
 e.g. OpenMM-Torch, in the same process).
+
+On CUDA, emle::aev, its gradient and the emle::pme_spread grid accumulate
+with atomic additions, so their results are not bitwise reproducible between
+runs. The differences are at the level of rounding.
+
+The C++/CUDA sources are laid out as follows:
+    _csrc/common.h          EMLE_HOST_DEVICE, for code shared by both.
+    _csrc/electrostatics.h  The QM/MM pair terms and their derivatives.
+    _csrc/pme.h             The B-splines and stencil for charge spreading.
+    _csrc/ops.cpp           The schemas, the CPU kernels and the autograd
+                            functions, which redispatch to each device.
+    _csrc/ops_cuda.cu       The CUDA kernels.
+The public schemas mustn't change, since saved TorchScript models call them.
 """
 
 __all__ = ["compiler_flags", "load_ops"]
