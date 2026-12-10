@@ -10,17 +10,12 @@
 #include <tuple>
 #include <vector>
 
+#include "electrostatics.h"
 #include "pme.h"
 
 namespace {
 
 // ---- QM/MM electrostatics ----
-
-#define EPS 1e-10
-
-template <typename T> __device__ __forceinline__ T dexp(T x);
-template <> __device__ __forceinline__ float dexp<float>(float x) { return expf(x); }
-template <> __device__ __forceinline__ double dexp<double>(double x) { return exp(x); }
 
 template <typename T, int NV>
 __device__ void block_reduce(T (&v)[NV], T* sh) {
@@ -52,16 +47,8 @@ __global__ void fwd_kernel(const T* __restrict__ xq, const T* __restrict__ xm, c
     for (int m = threadIdx.x; m < M; m += blockDim.x) {
       const int bm = b * M + m;
       const T d0 = xm[bm * 3] - x0, d1 = xm[bm * 3 + 1] - x1, d2 = xm[bm * 3 + 2] - x2;
-      const T r = sqrt(d0 * d0 + d1 * d1 + d2 * d2);
-      if (r == T(0)) continue;
-      const T qm = q[bm];
-      const T R = T(1) / (r + T(EPS));
-      const T T0 = (T(1) - (T(1) + r / (sn * T(2))) * dexp<T>(-r / sn)) / r;
-      v[0] += qm * (qcn * R + qvn * T0);
-      const T R3 = R * R * R;
-      const T x = (T(1) / R) / (T(2) * sn);
-      const T f1 = T(1) - (T(1) + x * (T(1) + T(0.5) * x)) * dexp<T>(-x);
-      const T w0 = -qm * R3, w1 = w0 * f1;
+      T w0, w1;
+      if (!emle_elec::pair_forward<T>(d0, d1, d2, q[bm], sn, qcn, qvn, v[0], w0, w1)) continue;
       v[1] += w1 * d0; v[2] += w1 * d1; v[3] += w1 * d2;
       v[4] += w0 * d0; v[5] += w0 * d1; v[6] += w0 * d2;
     }
@@ -71,42 +58,6 @@ __global__ void fwd_kernel(const T* __restrict__ xq, const T* __restrict__ xm, c
     e_rows[bn] = v[0];
     for (int k = 0; k < 3; ++k) { fields[bn * 3 + k] = v[1 + k]; F0[bn * 3 + k] = v[4 + k]; }
   }
-}
-
-// Shared per-pair backward terms. Returns dL/dd (3), dL/dq_m, and per-n terms.
-template <typename T>
-__device__ __forceinline__ void pair_grad(T d0, T d1, T d2, T qm, T sn, T qcn, T qvn, T ge,
-                                          const T* gf, const T* gf0, T* dd, T& dq, T& ds, T& dqc, T& dqv) {
-  const T r = sqrt(d0 * d0 + d1 * d1 + d2 * d2);
-  if (r == T(0)) { dd[0] = dd[1] = dd[2] = dq = ds = dqc = dqv = T(0); return; }
-  const T R = T(1) / (r + T(EPS)), R3 = R * R * R;
-  const T xs = r / sn, ex = dexp<T>(-xs);
-  const T T0 = (T(1) - (T(1) + r / (sn * T(2))) * ex) / r;
-  const T dT0_dr = ex * (T(1) + xs) / (T(2) * sn * r) - T0 / r;
-  const T dT0_ds = -ex * (T(1) + xs) / (T(2) * sn * sn);
-  dqc = ge * qm * R;
-  dqv = ge * qm * T0;
-  ds = ge * qm * qvn * dT0_ds;
-  T dL_dr = ge * qm * (-qcn * R * R + qvn * dT0_dr);
-  dq = ge * (qcn * R + qvn * T0);
-  const T x = (T(1) / R) / (T(2) * sn), e2 = dexp<T>(-x);
-  const T f1 = T(1) - (T(1) + x * (T(1) + T(0.5) * x)) * e2;
-  const T df1_dx = T(0.5) * x * x * e2;
-  const T d[3] = {d0, d1, d2};
-  T G[3], gfT1 = 0, gT1 = 0, dG = 0;
-  for (int k = 0; k < 3; ++k) {
-    const T T1 = -d[k] * R3;
-    G[k] = qm * (f1 * gf[k] + gf0[k]);
-    gfT1 += gf[k] * T1;
-    gT1 += gf0[k] * T1;
-    dG += d[k] * G[k];
-  }
-  const T dL_df1 = qm * gfT1;
-  dq += f1 * gfT1 + gT1;
-  dL_dr += dL_df1 * df1_dx / (T(2) * sn);
-  ds += dL_df1 * df1_dx * (-x / sn);
-  const T c = dL_dr / r + T(3) * R3 * R * dG / r;
-  for (int k = 0; k < 3; ++k) dd[k] = c * d[k] - R3 * G[k];
 }
 
 // Per-QM-atom gradients: one block per (b, n), reduce over m.
@@ -127,8 +78,8 @@ __global__ void bwd_qm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
     for (int m = threadIdx.x; m < M; m += blockDim.x) {
       const int bm = b * M + m;
       T dd[3], dq, ds, dqc, dqv;
-      pair_grad<T>(xm[bm * 3] - x0, xm[bm * 3 + 1] - x1, xm[bm * 3 + 2] - x2, q[bm], sn, qcn, qvn, ge, gf, gf0,
-                   dd, dq, ds, dqc, dqv);
+      emle_elec::pair_grad<T>(xm[bm * 3] - x0, xm[bm * 3 + 1] - x1, xm[bm * 3 + 2] - x2, q[bm], sn, qcn, qvn, ge,
+                              gf, gf0, dd, dq, ds, dqc, dqv);
       v[0] -= dd[0]; v[1] -= dd[1]; v[2] -= dd[2];
       v[3] += ds; v[4] += dqc; v[5] += dqv;
     }
@@ -157,8 +108,8 @@ __global__ void bwd_mm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
     const T gf[3] = {gF[bn * 3], gF[bn * 3 + 1], gF[bn * 3 + 2]};
     const T gf0[3] = {gF0[bn * 3], gF0[bn * 3 + 1], gF0[bn * 3 + 2]};
     T dd[3], dq, ds, dqc, dqv;
-    pair_grad<T>(y0 - xq[bn * 3], y1 - xq[bn * 3 + 1], y2 - xq[bn * 3 + 2], qm, s[bn], qc[bn], qv[bn], ge, gf, gf0,
-                 dd, dq, ds, dqc, dqv);
+    emle_elec::pair_grad<T>(y0 - xq[bn * 3], y1 - xq[bn * 3 + 1], y2 - xq[bn * 3 + 2], qm, s[bn], qc[bn], qv[bn],
+                            ge, gf, gf0, dd, dq, ds, dqc, dqv);
     a[0] += dd[0]; a[1] += dd[1]; a[2] += dd[2]; a[3] += dq;
   }
   for (int k = 0; k < 3; ++k) g_xm[bm * 3 + k] = a[k];

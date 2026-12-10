@@ -5,18 +5,8 @@
 //
 // emle::electrostatics(xq, xm, q, s, q_core, q_val, mask)
 //     -> (E_static (B,), fields (B, N, 3), F0 (B, N, 3))
-// for QM positions xq (B, N, 3) and MM positions xm (B, M, 3) in Bohr, MM
-// charges q (B, M), valence widths s, core and valence charges (B, N) and the
-// mask of real QM atoms (B, N):
-//     E_static = sum_nm q_m (q_core_n R_nm + q_val_n T0(r_nm, s_n))
-//     fields_n = sum_m q_m f1(r'_nm, 2 s_n) T1_nm
-//     F0_n     = sum_m q_m T1_nm
-// with d = x_m - x_n, r = |d|, R = 1 / (r + 1e-10), r' = 1 / R, T1 = -d R^3,
-// T0(r, s) = (1 - (1 + r / (2 s)) exp(-r / s)) / r and
-// f1(r, S) = 1 - (1 + x + x^2 / 2) exp(-x), x = r / S
-// (the same expressions as EMLEBase._get_mesh_data, get_static_energy and
-// _get_mu_ind). Pairs at zero distance are excluded. The (N, M) pair terms are
-// never stored.
+// the static energy and fields of the MM charges at the QM atoms (see
+// electrostatics.h).
 //
 // emle::aev(species, xyz, ..., num_species) -> (B, N, n_aev) TorchANI-style AEVs (CUDA).
 //
@@ -31,6 +21,7 @@
 #include <cmath>
 #include <vector>
 
+#include "electrostatics.h"
 #include "pme.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -41,8 +32,6 @@ using torch::autograd::AutogradContext;
 using torch::autograd::tensor_list;
 
 namespace {
-
-constexpr double EPS = 1e-10;
 
 template <typename scalar_t>
 void electrostatics_forward_cpu_impl(const Tensor& xq, const Tensor& xm, const Tensor& q, const Tensor& s,
@@ -64,16 +53,8 @@ void electrostatics_forward_cpu_impl(const Tensor& xq, const Tensor& xm, const T
         const double x0 = XQ[b][n][0], x1 = XQ[b][n][1], x2 = XQ[b][n][2];
         for (int64_t m = 0; m < M; ++m) {
           const double d0 = XM[b][m][0] - x0, d1 = XM[b][m][1] - x1, d2 = XM[b][m][2] - x2;
-          const double r = std::sqrt(d0 * d0 + d1 * d1 + d2 * d2);
-          if (r == 0.0) continue;
-          const double qm = Q[b][m];
-          const double R = 1.0 / (r + EPS);
-          const double T0 = (1.0 - (1.0 + r / (sn * 2.0)) * std::exp(-r / sn)) / r;
-          es += qm * (qcn * R + qvn * T0);
-          const double R3 = R * R * R;
-          const double x = (1.0 / R) / (2.0 * sn);
-          const double f1 = 1.0 - (1.0 + x * (1.0 + 0.5 * x)) * std::exp(-x);
-          const double w0 = -qm * R3, w1 = w0 * f1;
+          double w0, w1;
+          if (!emle_elec::pair_forward<double>(d0, d1, d2, Q[b][m], sn, qcn, qvn, es, w0, w1)) continue;
           f0[0] += w0 * d0; f0[1] += w0 * d1; f0[2] += w0 * d2;
           f[0] += w1 * d0; f[1] += w1 * d1; f[2] += w1 * d2;
         }
@@ -88,42 +69,6 @@ void electrostatics_forward_cpu_impl(const Tensor& xq, const Tensor& xm, const T
     for (int64_t n = 0; n < N; ++n) e += e_rows[b * N + n];
     EA[b] = e;
   }
-}
-
-// Gradient contributions of one (QM, MM) pair; see the CUDA version.
-inline void pair_grad(double d0, double d1, double d2, double qm, double sn, double qcn, double qvn, double ge,
-                      const double* gf, const double* gf0, double* dd, double& dq, double& ds, double& dqc,
-                      double& dqv) {
-  const double r = std::sqrt(d0 * d0 + d1 * d1 + d2 * d2);
-  if (r == 0.0) { dd[0] = dd[1] = dd[2] = dq = ds = dqc = dqv = 0.0; return; }
-  const double R = 1.0 / (r + EPS), R3 = R * R * R;
-  const double xs = r / sn, ex = std::exp(-xs);
-  const double T0 = (1.0 - (1.0 + r / (sn * 2.0)) * ex) / r;
-  const double dT0_dr = ex * (1.0 + xs) / (2.0 * sn * r) - T0 / r;
-  const double dT0_ds = -ex * (1.0 + xs) / (2.0 * sn * sn);
-  dqc = ge * qm * R;
-  dqv = ge * qm * T0;
-  ds = ge * qm * qvn * dT0_ds;
-  double dL_dr = ge * qm * (-qcn * R * R + qvn * dT0_dr);
-  dq = ge * (qcn * R + qvn * T0);
-  const double x = (1.0 / R) / (2.0 * sn), e2 = std::exp(-x);
-  const double f1 = 1.0 - (1.0 + x * (1.0 + 0.5 * x)) * e2;
-  const double df1_dx = 0.5 * x * x * e2;
-  const double d[3] = {d0, d1, d2};
-  double G[3], gfT1 = 0, gT1 = 0, dG = 0;
-  for (int k = 0; k < 3; ++k) {
-    const double T1 = -d[k] * R3;
-    G[k] = qm * (f1 * gf[k] + gf0[k]);
-    gfT1 += gf[k] * T1;
-    gT1 += gf0[k] * T1;
-    dG += d[k] * G[k];
-  }
-  const double dL_df1 = qm * gfT1;
-  dq += f1 * gfT1 + gT1;
-  dL_dr += dL_df1 * df1_dx / (2.0 * sn);
-  ds += dL_df1 * df1_dx * (-x / sn);
-  const double c = dL_dr / r + 3.0 * R3 * R * dG / r;
-  for (int k = 0; k < 3; ++k) dd[k] = c * d[k] - R3 * G[k];
 }
 
 template <typename scalar_t>
@@ -150,8 +95,9 @@ void electrostatics_backward_cpu_impl(const Tensor& xq, const Tensor& xm, const 
         const double gf0[3] = {GF0[b][n][0], GF0[b][n][1], GF0[b][n][2]};
         for (int64_t m = 0; m < M; ++m) {
           double dd[3], dq, ds, dqc, dqv;
-          pair_grad(XM[b][m][0] - XQ[b][n][0], XM[b][m][1] - XQ[b][n][1], XM[b][m][2] - XQ[b][n][2], Q[b][m],
-                    S[b][n], QC[b][n], QV[b][n], GE[b], gf, gf0, dd, dq, ds, dqc, dqv);
+          emle_elec::pair_grad<double>(XM[b][m][0] - XQ[b][n][0], XM[b][m][1] - XQ[b][n][1],
+                                       XM[b][m][2] - XQ[b][n][2], Q[b][m], S[b][n], QC[b][n], QV[b][n], GE[b], gf,
+                                       gf0, dd, dq, ds, dqc, dqv);
           for (int k = 0; k < 3; ++k) gx[k] -= dd[k];
           gs += ds; gqc += dqc; gqv += dqv;
         }
@@ -170,8 +116,9 @@ void electrostatics_backward_cpu_impl(const Tensor& xq, const Tensor& xm, const 
         const double gf[3] = {GF[b][n][0], GF[b][n][1], GF[b][n][2]};
         const double gf0[3] = {GF0[b][n][0], GF0[b][n][1], GF0[b][n][2]};
         double dd[3], dq, ds, dqc, dqv;
-        pair_grad(XM[b][m][0] - XQ[b][n][0], XM[b][m][1] - XQ[b][n][1], XM[b][m][2] - XQ[b][n][2], Q[b][m],
-                  S[b][n], QC[b][n], QV[b][n], GE[b], gf, gf0, dd, dq, ds, dqc, dqv);
+        emle_elec::pair_grad<double>(XM[b][m][0] - XQ[b][n][0], XM[b][m][1] - XQ[b][n][1],
+                                     XM[b][m][2] - XQ[b][n][2], Q[b][m], S[b][n], QC[b][n], QV[b][n], GE[b], gf,
+                                     gf0, dd, dq, ds, dqc, dqv);
         for (int k = 0; k < 3; ++k) a[k] += dd[k];
         a[3] += dq;
       }

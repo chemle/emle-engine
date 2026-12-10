@@ -11,11 +11,7 @@
 #include <cmath>
 #include <cstdint>
 
-#ifdef __CUDACC__
-#define EMLE_HOST_DEVICE __host__ __device__ __forceinline__
-#else
-#define EMLE_HOST_DEVICE inline
-#endif
+#include "common.h"
 
 namespace emle_pme {
 
