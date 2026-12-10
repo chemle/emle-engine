@@ -118,7 +118,7 @@ __global__ void bwd_mm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
 
 static const int THREADS = 256;
 
-std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
                                          const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in) {
   torch::Tensor xq = xq_in;
   torch::Tensor xm = xm_in;
@@ -134,7 +134,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(
   auto e_rows = torch::empty({B, N}, xq.options());
   auto fields = torch::empty_like(xq), F0 = torch::empty_like(xq);
   auto stream = c10::cuda::getCurrentCUDAStream();
-  AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "fused_forward_cuda", [&] {
+  AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "electrostatics_cuda", [&] {
     fwd_kernel<scalar_t><<<B * N, THREADS, THREADS * 7 * sizeof(scalar_t), stream>>>(
         xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
         qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), N, M,
@@ -144,7 +144,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_fwd_cuda(
   return {e_rows.sum(1), fields, F0};
 }
 
-std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_bwd_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_backward_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
                                           const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in,
                                           const torch::Tensor& gE_in, const torch::Tensor& gF_in, const torch::Tensor& gF0_in) {
   torch::Tensor xq = xq_in;
@@ -165,7 +165,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   auto g_xq = torch::empty_like(xq), g_xm = torch::empty_like(xm), g_q = torch::empty_like(q);
   auto g_s = torch::empty_like(s), g_qc = torch::empty_like(qc), g_qv = torch::empty_like(qv);
   auto stream = c10::cuda::getCurrentCUDAStream();
-  AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "fused_backward_cuda", [&] {
+  AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "electrostatics_backward_cuda", [&] {
     bwd_qm_kernel<scalar_t><<<B * N, THREADS, THREADS * 6 * sizeof(scalar_t), stream>>>(
         xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
         qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), gE.data_ptr<scalar_t>(),
@@ -374,7 +374,7 @@ static size_t aev_smem(const Params& p, const torch::Tensor& xyz) {
   return bytes;
 }
 
-torch::Tensor aev_fwd_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz_in, c10::ArrayRef<double> shf_r, c10::ArrayRef<double> shf_a,
+torch::Tensor aev_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz_in, c10::ArrayRef<double> shf_r, c10::ArrayRef<double> shf_a,
                           c10::ArrayRef<double> shf_z, double eta_r, double rc_r, double eta_a, double zeta, double rc_a,
                           int64_t num_species) {
   torch::Tensor species = species_in;
@@ -385,7 +385,7 @@ torch::Tensor aev_fwd_cuda(const torch::Tensor& species_in, const torch::Tensor&
   Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
   const size_t smem = aev_smem(p, xyz);
   auto out = torch::empty({B, N, p.aev_len}, xyz.options());
-  AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "aev_forward", [&] {
+  AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "aev_cuda", [&] {
     aev_fwd<scalar_t><<<B * N, 128, smem, c10::cuda::getCurrentCUDAStream()>>>(
         species.data_ptr<int>(), xyz.data_ptr<scalar_t>(), N, p, out.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -393,7 +393,7 @@ torch::Tensor aev_fwd_cuda(const torch::Tensor& species_in, const torch::Tensor&
   return out;
 }
 
-torch::Tensor aev_bwd_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz_in, const torch::Tensor& grad_in, c10::ArrayRef<double> shf_r,
+torch::Tensor aev_backward_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz_in, const torch::Tensor& grad_in, c10::ArrayRef<double> shf_r,
                            c10::ArrayRef<double> shf_a, c10::ArrayRef<double> shf_z, double eta_r, double rc_r, double eta_a,
                            double zeta, double rc_a, int64_t num_species) {
   torch::Tensor species = species_in;
@@ -405,7 +405,7 @@ torch::Tensor aev_bwd_cuda(const torch::Tensor& species_in, const torch::Tensor&
   auto gx = torch::zeros_like(xyz);
   Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
   const size_t smem = aev_smem(p, xyz);
-  AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "aev_backward", [&] {
+  AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "aev_backward_cuda", [&] {
     aev_bwd<scalar_t><<<B * N, 128, smem, c10::cuda::getCurrentCUDAStream()>>>(
         species.data_ptr<int>(), xyz.data_ptr<scalar_t>(), grad.data_ptr<scalar_t>(), N, p, gx.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -460,7 +460,7 @@ torch::Tensor pme_spread_cuda(const torch::Tensor& xyz_in, const torch::Tensor& 
   return out;
 }
 
-std::tuple<torch::Tensor, torch::Tensor> pme_spread_bwd_cuda(const torch::Tensor& xyz_in, const torch::Tensor& q_in,
+std::tuple<torch::Tensor, torch::Tensor> pme_spread_backward_cuda(const torch::Tensor& xyz_in, const torch::Tensor& q_in,
                                                              const torch::Tensor& inv_in,
                                                              const torch::Tensor& grad_in, c10::IntArrayRef grid,
                                                              int64_t order) {
@@ -470,7 +470,7 @@ std::tuple<torch::Tensor, torch::Tensor> pme_spread_bwd_cuda(const torch::Tensor
   const PMEGrid g{{grid[0], grid[1], grid[2]}};
   auto g_xyz = torch::empty_like(xyz), g_q = torch::empty_like(q);
   if (B * M == 0) return {g_xyz, g_q};
-  AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "pme_spread_bwd_cuda", [&] {
+  AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "pme_spread_backward_cuda", [&] {
     pme_spread_bwd_kernel<scalar_t>
         <<<(B * M + THREADS - 1) / THREADS, THREADS, 0, c10::cuda::getCurrentCUDAStream()>>>(
             xyz.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), inv.data_ptr<scalar_t>(), grad.data_ptr<scalar_t>(),
@@ -483,10 +483,10 @@ std::tuple<torch::Tensor, torch::Tensor> pme_spread_bwd_cuda(const torch::Tensor
 }  // namespace
 
 TORCH_LIBRARY_IMPL(emle, CUDA, m) {
-  m.impl("electrostatics_fwd", &electrostatics_fwd_cuda);
-  m.impl("electrostatics_bwd", &electrostatics_bwd_cuda);
-  m.impl("aev_fwd", &aev_fwd_cuda);
-  m.impl("aev_bwd", &aev_bwd_cuda);
-  m.impl("pme_spread_fwd", &pme_spread_cuda);
-  m.impl("pme_spread_bwd", &pme_spread_bwd_cuda);
+  m.impl("electrostatics", &electrostatics_cuda);
+  m.impl("electrostatics_backward", &electrostatics_backward_cuda);
+  m.impl("aev", &aev_cuda);
+  m.impl("aev_backward", &aev_backward_cuda);
+  m.impl("pme_spread", &pme_spread_cuda);
+  m.impl("pme_spread_backward", &pme_spread_backward_cuda);
 }
