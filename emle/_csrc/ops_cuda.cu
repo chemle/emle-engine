@@ -184,11 +184,24 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 
 
 // ---- AEVs ----
+//
+// TorchANI's atomic environment vectors: for atom i, the radial terms of each
+// species s and radial shift k,
+//     sum_{j of species s} 0.25 exp(-eta_r (r_ij - shf_r_k)^2) fc(r_ij, rc_r),
+// and the angular terms of each pair of species (s, s'), angular shift a and
+// angle section z,
+//     sum_{j < k of species (s, s')} 2 ((1 + cos(theta_ijk - shf_z_z)) / 2)^zeta
+//         exp(-eta_a ((r_ij + r_ik) / 2 - shf_a_a)^2) fc(r_ij, rc_a) fc(r_ik, rc_a),
+// with theta_ijk = acos(ANGLE_SCALE cos(angle jik)) and
+// fc(r, rc) = (1 + cos(pi r / rc)) / 2. Padding atoms have species -1. One
+// block per atom accumulates its AEV in shared memory.
 
-#define AEV_PI 3.14159265358979323846
-#define NR 16         // radial shifts
-#define NA 8          // angular radial shifts
-#define NZ 4          // angle sections
+constexpr double PI = 3.14159265358979323846;
+constexpr int NR = 16;  // radial shifts
+constexpr int NA = 8;   // angular radial shifts
+constexpr int NZ = 4;   // angle sections
+// TorchANI scales the cosine so that acos is differentiable for collinear atoms.
+constexpr double ANGLE_SCALE = 0.95;
 
 struct Params {
   int ns, radial_len, aev_len;
@@ -202,13 +215,27 @@ __device__ __forceinline__ int pair_index(int a, int c, int ns) {
   return a * ns - a * (a - 1) / 2 + (c - a);
 }
 
+// The t-th of the N (N - 1) / 2 unordered pairs (j, k), j < k, in row-major
+// order: j from the inverse of the row offsets, corrected for rounding.
 template <typename T>
-__device__ __forceinline__ T fc(T r, T rc) { return T(0.5) * cos(T(AEV_PI) * r / rc) + T(0.5); }
-template <typename T>
-__device__ __forceinline__ T dfc(T r, T rc) { return -T(0.5) * T(AEV_PI) / rc * sin(T(AEV_PI) * r / rc); }
+__device__ __forceinline__ void unordered_pair(int t, int N, int& j, int& k) {
+  j = int((2 * N - 1 - sqrt(T((2 * N - 1) * (2 * N - 1) - 8 * t))) / 2);
+  while (j > 0 && t < j * (2 * N - j - 1) / 2) --j;
+  while (t >= (j + 1) * (2 * N - j - 2) / 2) ++j;
+  k = t - j * (2 * N - j - 1) / 2 + j + 1;
+}
 
 template <typename T>
-__global__ void aev_fwd(const int* __restrict__ species, const T* __restrict__ xyz, int N, Params p, T* __restrict__ out) {
+__device__ __forceinline__ T fc(T r, T rc) { return T(0.5) * cos(T(PI) * r / rc) + T(0.5); }
+template <typename T>
+__device__ __forceinline__ T dfc(T r, T rc) { return -T(0.5) * T(PI) / rc * sin(T(PI) * r / rc); }
+
+// The angular factor 2 ((1 + cos(dt)) / 2)^zeta of a section, dt = theta - shf_z.
+template <typename T>
+__device__ __forceinline__ T angle_factor(T dt, T zeta) { return T(2) * pow((T(1) + cos(dt)) / T(2), zeta); }
+
+template <typename T>
+__global__ void aev_kernel(const int* __restrict__ species, const T* __restrict__ xyz, int N, Params p, T* __restrict__ out) {
   extern __shared__ unsigned char smem[];
   T* acc = reinterpret_cast<T*>(smem);
   const int bi = blockIdx.x, b = bi / N, i = bi % N;
@@ -233,22 +260,19 @@ __global__ void aev_fwd(const int* __restrict__ species, const T* __restrict__ x
     // Angular: unordered pairs j < k.
     const int npairs = N * (N - 1) / 2;
     for (int t = threadIdx.x; t < npairs; t += blockDim.x) {
-      // Map t -> (j, k), j < k.
-      int j = int((2 * N - 1 - sqrt(T((2 * N - 1) * (2 * N - 1) - 8 * t))) / 2);
-      while (j > 0 && t < j * (2 * N - j - 1) / 2) --j;
-      while (t >= (j + 1) * (2 * N - j - 2) / 2) ++j;
-      const int k = t - j * (2 * N - j - 1) / 2 + j + 1;
+      int j, k;
+      unordered_pair<T>(t, N, j, k);
       if (j == i || k == i || sp[j] < 0 || sp[k] < 0) continue;
       const T ax = X[j * 3] - xi, ay = X[j * 3 + 1] - yi, az = X[j * 3 + 2] - zi;
       const T bx = X[k * 3] - xi, by = X[k * 3 + 1] - yi, bz = X[k * 3 + 2] - zi;
       const T r1 = sqrt(ax * ax + ay * ay + az * az), r2 = sqrt(bx * bx + by * by + bz * bz);
       if (r1 > T(p.rc_a) || r2 > T(p.rc_a)) continue;
       const T c = (ax * bx + ay * by + az * bz) / max(r1 * r2, T(1e-10));
-      const T theta = acos(T(0.95) * c);
+      const T theta = acos(T(ANGLE_SCALE) * c);
       const T F = fc<T>(r1, T(p.rc_a)) * fc<T>(r2, T(p.rc_a));
       const T mean = T(0.5) * (r1 + r2);
       T Az[NZ];
-      for (int z = 0; z < NZ; ++z) Az[z] = T(2) * pow((T(1) + cos(theta - T(p.shf_z[z]))) / T(2), T(p.zeta));
+      for (int z = 0; z < NZ; ++z) Az[z] = angle_factor<T>(theta - T(p.shf_z[z]), T(p.zeta));
       const int base = p.radial_len + pair_index(sp[j], sp[k], p.ns) * NA * NZ;
       for (int a = 0; a < NA; ++a) {
         const T u = mean - T(p.shf_a[a]);
@@ -262,7 +286,7 @@ __global__ void aev_fwd(const int* __restrict__ species, const T* __restrict__ x
 }
 
 template <typename T>
-__global__ void aev_bwd(const int* __restrict__ species, const T* __restrict__ xyz, const T* __restrict__ grad,
+__global__ void aev_backward_kernel(const int* __restrict__ species, const T* __restrict__ xyz, const T* __restrict__ grad,
                         int N, Params p, T* __restrict__ gx) {
   extern __shared__ unsigned char smem[];
   T* g = reinterpret_cast<T*>(smem);
@@ -295,10 +319,8 @@ __global__ void aev_bwd(const int* __restrict__ species, const T* __restrict__ x
   // Angular.
   const int npairs = N * (N - 1) / 2;
   for (int t = threadIdx.x; t < npairs; t += blockDim.x) {
-    int j = int((2 * N - 1 - sqrt(T((2 * N - 1) * (2 * N - 1) - 8 * t))) / 2);
-    while (j > 0 && t < j * (2 * N - j - 1) / 2) --j;
-    while (t >= (j + 1) * (2 * N - j - 2) / 2) ++j;
-    const int k = t - j * (2 * N - j - 1) / 2 + j + 1;
+    int j, k;
+    unordered_pair<T>(t, N, j, k);
     if (j == i || k == i || sp[j] < 0 || sp[k] < 0) continue;
     const T a[3] = {X[j * 3] - xi, X[j * 3 + 1] - yi, X[j * 3 + 2] - zi};
     const T bv[3] = {X[k * 3] - xi, X[k * 3 + 1] - yi, X[k * 3 + 2] - zi};
@@ -308,17 +330,16 @@ __global__ void aev_bwd(const int* __restrict__ species, const T* __restrict__ x
     const T dot = a[0] * bv[0] + a[1] * bv[1] + a[2] * bv[2];
     const T rr = max(r1 * r2, T(1e-10));
     const T c = dot / rr;
-    const T theta = acos(T(0.95) * c);
-    const T dtheta_dc = -T(0.95) / sqrt(T(1) - T(0.9025) * c * c);
+    const T theta = acos(T(ANGLE_SCALE) * c);
+    const T dtheta_dc = -T(ANGLE_SCALE) / sqrt(T(1) - T(ANGLE_SCALE * ANGLE_SCALE) * c * c);
     const T f1 = fc<T>(r1, T(p.rc_a)), f2 = fc<T>(r2, T(p.rc_a));
     const T df1 = dfc<T>(r1, T(p.rc_a)), df2 = dfc<T>(r2, T(p.rc_a));
     const T F = f1 * f2, mean = T(0.5) * (r1 + r2);
     T Az[NZ], dAz[NZ];
     for (int z = 0; z < NZ; ++z) {
       const T dt = theta - T(p.shf_z[z]);
-      const T h = (T(1) + cos(dt)) / T(2);
-      Az[z] = T(2) * pow(h, T(p.zeta));
-      dAz[z] = -T(p.zeta) * pow(h, T(p.zeta) - T(1)) * sin(dt);
+      Az[z] = angle_factor<T>(dt, T(p.zeta));
+      dAz[z] = -T(p.zeta) * pow((T(1) + cos(dt)) / T(2), T(p.zeta) - T(1)) * sin(dt);
     }
     const int base = p.radial_len + pair_index(sp[j], sp[k], p.ns) * NA * NZ;
     T dL_dc = 0, dL_dm = 0, dL_dF = 0;
@@ -386,7 +407,7 @@ torch::Tensor aev_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz
   const size_t smem = aev_smem(p, xyz);
   auto out = torch::empty({B, N, p.aev_len}, xyz.options());
   AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "aev_cuda", [&] {
-    aev_fwd<scalar_t><<<B * N, 128, smem, c10::cuda::getCurrentCUDAStream()>>>(
+    aev_kernel<scalar_t><<<B * N, 128, smem, c10::cuda::getCurrentCUDAStream()>>>(
         species.data_ptr<int>(), xyz.data_ptr<scalar_t>(), N, p, out.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
   });
@@ -406,7 +427,7 @@ torch::Tensor aev_backward_cuda(const torch::Tensor& species_in, const torch::Te
   Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
   const size_t smem = aev_smem(p, xyz);
   AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "aev_backward_cuda", [&] {
-    aev_bwd<scalar_t><<<B * N, 128, smem, c10::cuda::getCurrentCUDAStream()>>>(
+    aev_backward_kernel<scalar_t><<<B * N, 128, smem, c10::cuda::getCurrentCUDAStream()>>>(
         species.data_ptr<int>(), xyz.data_ptr<scalar_t>(), grad.data_ptr<scalar_t>(), N, p, gx.data_ptr<scalar_t>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
   });
