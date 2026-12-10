@@ -1614,6 +1614,58 @@ def test_fused_aev_shifts():
         EMLEAEVComputer(hypers=hypers, dtype=torch.float64, fused=True)
 
 
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA not available"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("B, N, M", [(2, 3, 0), (2, 0, 5), (0, 3, 5)])
+def test_fused_ops_empty(device, B, N, M):
+    """
+    Check that the fused operators and their gradients work with no QM atoms,
+    no MM atoms or an empty batch.
+    """
+    from emle.models._emle_aev_computer import EMLEAEVComputer
+
+    _require_fused_ops(device)
+    options = dict(device=device, dtype=torch.float64)
+
+    xq = torch.rand(B, N, 3, **options, requires_grad=True)
+    xm = torch.rand(B, M, 3, **options, requires_grad=True)
+    q = torch.rand(B, M, **options, requires_grad=True)
+    s = torch.rand(B, N, **options) + 0.5
+    mask = torch.ones(B, N, dtype=torch.bool, device=device)
+    E, fields, F0 = torch.ops.emle.electrostatics(xq, xm, q, s, s, s, mask)
+    assert E.shape == (B,) and fields.shape == F0.shape == (B, N, 3)
+    assert (E == 0).all()
+    grads = torch.autograd.grad(E.sum() + fields.sum() + F0.sum(), (xq, xm, q))
+    assert all((g == 0).all() for g in grads)
+
+    inv_cell = torch.eye(3, **options).expand(B, 3, 3) / 20.0
+    grid = torch.ops.emle.pme_spread(xm, q, inv_cell, [8, 8, 8], 4)
+    assert grid.shape == (B, 8, 8, 8)
+    assert (grid == 0).all() or M > 0
+    grads = torch.autograd.grad(grid.sum(), (xm, q))
+    assert all(g.shape == x.shape for g, x in zip(grads, (xm, q)))
+
+    if device == "cuda":
+        computer = EMLEAEVComputer(
+            fused=True, device=torch.device(device), dtype=torch.float64
+        )
+        species = torch.zeros(B, N, dtype=torch.int64, device=device)
+        aev = torch.ops.emle.aev(species, xq, *computer._fused_params)
+        assert aev.shape[:2] == (B, N)
+        (g,) = torch.autograd.grad(aev.sum(), xq)
+        assert g.shape == xq.shape
+
+
 @pytest.mark.parametrize("model_class", [EMLE, ANI2xEMLE])
 @pytest.mark.parametrize("dense_aev", [False, True])
 def test_padded_gradients(model_class, dense_aev):

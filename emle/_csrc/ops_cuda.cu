@@ -134,13 +134,16 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_cuda(cons
   auto e_rows = torch::empty({B, N}, xq.options());
   auto fields = torch::empty_like(xq), F0 = torch::empty_like(xq);
   auto stream = c10::cuda::getCurrentCUDAStream();
-  AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "electrostatics_cuda", [&] {
-    fwd_kernel<scalar_t><<<B * N, THREADS, THREADS * 7 * sizeof(scalar_t), stream>>>(
-        xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
-        qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), N, M,
-        e_rows.data_ptr<scalar_t>(), fields.data_ptr<scalar_t>(), F0.data_ptr<scalar_t>());
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-  });
+  // An empty grid is an invalid launch, and there is nothing to compute.
+  if (B * N > 0) {
+    AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "electrostatics_cuda", [&] {
+      fwd_kernel<scalar_t><<<B * N, THREADS, THREADS * 7 * sizeof(scalar_t), stream>>>(
+          xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
+          qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), N, M,
+          e_rows.data_ptr<scalar_t>(), fields.data_ptr<scalar_t>(), F0.data_ptr<scalar_t>());
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    });
+  }
   return {e_rows.sum(1), fields, F0};
 }
 
@@ -165,19 +168,25 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   auto g_xq = torch::empty_like(xq), g_xm = torch::empty_like(xm), g_q = torch::empty_like(q);
   auto g_s = torch::empty_like(s), g_qc = torch::empty_like(qc), g_qv = torch::empty_like(qv);
   auto stream = c10::cuda::getCurrentCUDAStream();
+  // Each kernel is skipped when its grid, and so its outputs, would be empty.
   AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "electrostatics_backward_cuda", [&] {
-    bwd_qm_kernel<scalar_t><<<B * N, THREADS, THREADS * 6 * sizeof(scalar_t), stream>>>(
-        xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
-        qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), gE.data_ptr<scalar_t>(),
-        gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), N, M, g_xq.data_ptr<scalar_t>(),
-        g_s.data_ptr<scalar_t>(), g_qc.data_ptr<scalar_t>(), g_qv.data_ptr<scalar_t>());
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-    const int blocks = (B * M + THREADS - 1) / THREADS;
-    bwd_mm_kernel<scalar_t><<<blocks, THREADS, 0, stream>>>(
-        xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
-        qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), gE.data_ptr<scalar_t>(),
-        gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), B, N, M, g_xm.data_ptr<scalar_t>(), g_q.data_ptr<scalar_t>());
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    if (B * N > 0) {
+      bwd_qm_kernel<scalar_t><<<B * N, THREADS, THREADS * 6 * sizeof(scalar_t), stream>>>(
+          xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
+          qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), gE.data_ptr<scalar_t>(),
+          gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), N, M, g_xq.data_ptr<scalar_t>(),
+          g_s.data_ptr<scalar_t>(), g_qc.data_ptr<scalar_t>(), g_qv.data_ptr<scalar_t>());
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (B * M > 0) {
+      const int blocks = (B * M + THREADS - 1) / THREADS;
+      bwd_mm_kernel<scalar_t><<<blocks, THREADS, 0, stream>>>(
+          xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
+          qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), gE.data_ptr<scalar_t>(),
+          gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), B, N, M, g_xm.data_ptr<scalar_t>(),
+          g_q.data_ptr<scalar_t>());
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
   });
   return {g_xq, g_xm, g_q, g_s, g_qc, g_qv};
 }
@@ -406,6 +415,7 @@ torch::Tensor aev_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz
   Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
   const size_t smem = aev_smem(p, xyz);
   auto out = torch::empty({B, N, p.aev_len}, xyz.options());
+  if (B * N == 0) return out;
   AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "aev_cuda", [&] {
     aev_kernel<scalar_t><<<B * N, 128, smem, c10::cuda::getCurrentCUDAStream()>>>(
         species.data_ptr<int>(), xyz.data_ptr<scalar_t>(), N, p, out.data_ptr<scalar_t>());
@@ -426,6 +436,7 @@ torch::Tensor aev_backward_cuda(const torch::Tensor& species_in, const torch::Te
   auto gx = torch::zeros_like(xyz);
   Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
   const size_t smem = aev_smem(p, xyz);
+  if (B * N == 0) return gx;
   AT_DISPATCH_FLOATING_TYPES(xyz.scalar_type(), "aev_backward_cuda", [&] {
     aev_backward_kernel<scalar_t><<<B * N, 128, smem, c10::cuda::getCurrentCUDAStream()>>>(
         species.data_ptr<int>(), xyz.data_ptr<scalar_t>(), grad.data_ptr<scalar_t>(), N, p, gx.data_ptr<scalar_t>());
