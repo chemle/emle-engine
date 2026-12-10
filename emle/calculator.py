@@ -735,7 +735,6 @@ class EMLECalculator:
                         from .models import MACEEMLEJoint as _MACEEMLE
 
                         mace_emle = _MACEEMLE(
-                            emle_model=model,
                             emle_method=method,
                             # The delta backend runs without MM atoms, so
                             # multipoles and alpha_mode only matter for the base.

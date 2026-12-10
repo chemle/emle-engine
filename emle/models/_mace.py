@@ -65,12 +65,15 @@ def _is_energy_emle_mace(model) -> bool:
 
 def _get_mace_state(model) -> dict:
     # Compiled MACE models are ScriptModules, which can't be pickled, so
-    # serialise them to bytes with torch.jit.save.
+    # serialise them to bytes with torch.jit.save. Symmetrix models can be.
     state = model.__dict__.copy()
     modules = model._modules.copy()
     del modules["_mace"]
     mace_models = []
     for mace in modules.pop("_mace_models"):
+        if not isinstance(mace, _torch.jit.ScriptModule):
+            mace_models.append(mace)
+            continue
         buffer = _io.BytesIO()
         _torch.jit.save(mace, buffer)
         mace_models.append(buffer.getvalue())
@@ -83,7 +86,10 @@ def _set_mace_state(model, state: dict) -> None:
     mace_models = state.pop("_mace_model_bytes")
     _torch.nn.Module.__setstate__(model, state)
     model._mace_models = _torch.nn.ModuleList(
-        [_torch.jit.load(_io.BytesIO(b)) for b in mace_models]
+        [
+            _torch.jit.load(_io.BytesIO(b)) if isinstance(b, bytes) else b
+            for b in mace_models
+        ]
     )
     model._mace = model._mace_models[0]
 
@@ -861,6 +867,7 @@ class MACEEMLEJoint(_torch.nn.Module):
         switch_width=0.2,
         dense_graph=False,
         use_fused_ops=False,
+        use_symmetrix=False,
         device=None,
         dtype=None,
         alpha_mode="fixed",
@@ -872,8 +879,8 @@ class MACEEMLEJoint(_torch.nn.Module):
         ----------
 
         emle_model: str
-            Path to a custom EMLE model parameter file. If None, the default
-            model will be used.
+            Must be None: every parameter of the EMLE model comes from the
+            MACE model.
 
         emle_method: str
             The desired embedding method. Options are:
@@ -945,6 +952,13 @@ class MACEEMLEJoint(_torch.nn.Module):
             Whether to use the fused C++/CUDA operators (see emle._ops) for the
             EMLE model. See :class:`emle.models.EMLE` for the requirements.
 
+        use_symmetrix: bool
+            Whether to evaluate the MACE model(s), which must be EnergyEMLEMACE
+            models, with the CUDA kernels of Symmetrix (see _symmetrix.py). The
+            file Symmetrix needs is extracted from each model on first use and
+            kept in the torch hub cache. The configurations of a batch must
+            have the same number of QM atoms (no zero-padding).
+
         device: torch.device
             The device on which to run the model.
 
@@ -979,10 +993,28 @@ class MACEEMLEJoint(_torch.nn.Module):
             raise TypeError("'dense_graph' must be of type 'bool'")
         self._dense_graph = dense_graph
 
+        if emle_model is not None:
+            raise ValueError(
+                "'emle_model' must be None: every parameter of the EMLE model "
+                "comes from the MACE model"
+            )
+
         # Create an instance of the EMLE model.
         # a_Thole, k_Z and k_alpha come from the MACE model, so EMLE is fixed.
+        # Hence placeholders for the parameters that EMLE reads from a file.
         self._emle = _EMLE(
-            model=emle_model,
+            _params={
+                "species": [1],
+                "q_core": [1.0],
+                "aev_mask": [True],
+                "n_ref": [1],
+                "ref_aev": [[[1.0]]],
+                "a_QEq": 1.0,
+                "a_Thole": 1.0,
+                "s_ref": [[1.0]],
+                "chi_ref": [[1.0]],
+                "k_Z": [1.0],
+            },
             method=emle_method,
             alpha_mode="fixed",
             mm_charges=mm_charges,
@@ -992,7 +1024,7 @@ class MACEEMLEJoint(_torch.nn.Module):
             use_fused_ops=use_fused_ops,
             device=device,
             dtype=dtype,
-            create_aev_calculator=True,
+            create_aev_calculator=False,
         )
 
         if not isinstance(mace_model, (list, tuple)):
@@ -1014,6 +1046,15 @@ class MACEEMLEJoint(_torch.nn.Module):
 
         self._mace_models = _torch.nn.ModuleList()
         for model in mace_model:
+            # A model to evaluate with Symmetrix.
+            if use_symmetrix:
+                from ._symmetrix import SymmetrixEMLEMACE as _SymmetrixEMLEMACE
+
+                self._mace_models.append(
+                    _SymmetrixEMLEMACE(model, self._dtype).to(device)
+                )
+                continue
+
             source_model = self._load_mace_model(model, device)
 
             # Already-compiled models (RecursiveScriptModule) cannot have their
@@ -1359,6 +1400,11 @@ class MACEEMLEJoint(_torch.nn.Module):
             if cell is not None and cell.ndim == 2:
                 cell = cell.unsqueeze(0)
 
+        # The MACE outputs used by the EMLE model are of the model's dtype.
+        xyz_qm = xyz_qm.to(self._dtype)
+        xyz_mm = xyz_mm.to(self._dtype)
+        charges_mm = charges_mm.to(self._dtype)
+
         # Pre-process the coordinates and apply the switching function.
         xyz_qm, xyz_mm, charges_mm = _apply_cutoff(
             atomic_numbers,
@@ -1452,6 +1498,8 @@ class MACEEMLEJoint(_torch.nn.Module):
                 "shifts": shifts,
                 "cell": self._cell if cell_i is None else cell_i,
                 "total_charge": total_charge,
+                # Read on the host by SymmetrixEMLEMACE.
+                "state": _torch.tensor(i),
             }
 
             # Run MACE once, reusing its output to feed EMLE via external_params.
@@ -1575,7 +1623,7 @@ class MACEEMLEJoint(_torch.nn.Module):
                     "q_core": q_core,
                     "q_val": q_val,
                     "a_Thole": a_Thole,
-                    "k_Z": k_Z,
+                    "k_Z": k_Z[self._z_to_index[atomic_numbers[i : i + 1]]],
                 }
                 if mu is not None:
                     external_params["mu"] = mu

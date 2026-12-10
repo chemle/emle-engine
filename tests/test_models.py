@@ -1,5 +1,6 @@
 import io
 import os
+import pickle
 
 import numpy
 import pytest
@@ -430,6 +431,18 @@ def test_mace_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
         xyz_qm.detach().to(torch.float64),
         xyz_mm.detach().to(torch.float64),
     )
+    assert energy.dtype == torch.float64
+
+
+@pytest.mark.skipif(not has_mace, reason="mace-torch not installed")
+@pytest.mark.skipif(not has_e3nn, reason="e3nn not installed")
+def test_mace_joint_input_dtype(atomic_numbers, charges_mm, xyz_qm, xyz_mm):
+    """
+    Check that a MACEEMLEJoint model takes inputs of a dtype other than its
+    own, as Sire passes them.
+    """
+    model = _create_mace_model(True, dtype=torch.float64)
+    energy = model(atomic_numbers, charges_mm, xyz_qm.detach(), xyz_mm.detach())
     assert energy.dtype == torch.float64
 
 
@@ -1553,6 +1566,21 @@ def test_emle_dense_aev():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+def test_cuaev_check_few_species():
+    """
+    Check that the cuAEV check stays within the species of an AEV computer
+    with fewer than four: an out of range one breaks the CUDA context.
+    """
+    from emle.models._emle_aev_computer import EMLEAEVComputer, _check_cuaev
+
+    computer = EMLEAEVComputer(num_species=3, device=torch.device("cuda"))
+    if not computer._aev_computer._cuaev_is_avail:
+        pytest.skip("cuAEV not available")
+    _check_cuaev(computer._aev_computer)
+    assert torch.zeros(1, device="cuda").sum().item() == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 @pytest.mark.parametrize("num_species", [5, 7])
 def test_fused_aev(num_species):
     """
@@ -1979,6 +2007,190 @@ def test_mace_cuda_graph(
     expected = (energy,) + torch.autograd.grad(energy, (x_ref, y_ref)[:n_inputs])
     for a, b in zip(outputs, expected):
         assert torch.allclose(a, b, rtol=1e-3, atol=1e-5)
+
+
+@pytest.fixture(scope="module")
+def symmetrix_mace_file(tmp_path_factory):
+    """An EnergyEMLEMACE model with random weights."""
+    from e3nn import o3
+    from emle_mace.models import EnergyEMLEMACE
+    from mace import modules
+
+    torch.manual_seed(0)
+    mace = EnergyEMLEMACE(
+        r_max=5.0,
+        num_bessel=8,
+        num_polynomial_cutoff=6,
+        max_ell=3,
+        interaction_cls=modules.interaction_classes[
+            "RealAgnosticResidualInteractionBlock"
+        ],
+        interaction_cls_first=modules.interaction_classes[
+            "RealAgnosticInteractionBlock"
+        ],
+        num_interactions=2,
+        num_elements=4,
+        hidden_irreps=o3.Irreps("64x0e + 64x1o + 64x2e"),
+        MLP_irreps=o3.Irreps("16x0e"),
+        atomic_energies=numpy.zeros(4),
+        avg_num_neighbors=8.0,
+        atomic_numbers=[1, 6, 7, 8],
+        correlation=3,
+        gate=torch.nn.functional.silu,
+        max_static_L=2,
+        use_flexible_alpha=True,
+        # Physical widths, core charges and k_alpha from random weights.
+        k_alpha_cap_lo=0.5,
+        k_alpha_cap_hi=2.0,
+        q_core_fixed=[1.0, 4.0, 5.0, 6.0],
+        s_cap_lo=[0.2, 0.3, 0.3, 0.3],
+        s_cap_hi=[0.5, 0.7, 0.6, 0.6],
+    ).eval()
+    path = str(tmp_path_factory.mktemp("symmetrix") / "model")
+    torch.save(mace, path)
+    return path
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+@pytest.mark.parametrize("scripted", [False, True])
+def test_mace_symmetrix(
+    symmetrix_mace_file, atomic_numbers, charges_mm, xyz_qm, xyz_mm, scripted
+):
+    """
+    Check that a MACEEMLEJoint model whose MACE is evaluated by Symmetrix, in
+    a CUDA graph, gives the energies and gradients of the PyTorch model for a
+    batch of two configurations with different atoms, also once scripted,
+    saved and loaded, as by Sire.
+    """
+    device = torch.device("cuda")
+    kwargs = dict(
+        alpha_mode="flexible",
+        dense_graph=True,
+        device=device,
+        dtype=torch.float64,
+    )
+    reference = MACEEMLEJoint(mace_model=symmetrix_mace_file, **kwargs)
+    model = MACEEMLEJoint(mace_model=symmetrix_mace_file, use_symmetrix=True, **kwargs)
+    if scripted:
+        buffer = io.BytesIO()
+        torch.jit.save(torch.jit.script(model), buffer)
+        buffer.seek(0)
+        model = torch.jit.load(buffer)
+
+    # The second configuration has a nitrogen in place of the first carbon.
+    z = atomic_numbers.to(device).repeat(2, 1)
+    z[1, (z[1] == 6).nonzero()[0]] = 7
+    q = charges_mm.to(device).double().repeat(2, 1)
+    x = xyz_qm.detach().to(device).double().repeat(2, 1, 1).requires_grad_(True)
+    y = xyz_mm.detach().to(device).double().repeat(2, 1, 1).requires_grad_(True)
+
+    def step(model, z):
+        energy = model(z, q, x, y)
+        return (energy,) + torch.autograd.grad(energy.sum(), (x, y))
+
+    # Warm up on a side stream, as required before capture.
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            step(model, z)
+    torch.cuda.current_stream().wait_stream(stream)
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = step(model, z)
+
+    # Replay with displaced coordinates.
+    with torch.no_grad():
+        x.add_(0.01)
+        y.sub_(0.01)
+    graph.replay()
+    expected = step(reference, z)
+    assert not torch.allclose(expected[0][:, 0], expected[0][:, 1])
+    for a, b in zip(outputs, expected):
+        # Limited by the 256 spline points of the extracted file (5e-6 here).
+        assert torch.allclose(a, b, rtol=1e-4, atol=1e-4 * float(b.abs().max()))
+
+    # The graph gives NaN once its model was called with other atoms.
+    step(model, z.flip(0))
+    graph.replay()
+    assert outputs[0].isnan().any()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+def test_mace_symmetrix_interleaved(
+    symmetrix_mace_file, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that a forward pass of another Symmetrix model of the same file
+    leaves the gradients of a model unchanged, and that the model fails rather
+    than give the gradients of its own second forward pass.
+    """
+    device = torch.device("cuda")
+    first, second = (
+        MACEEMLEJoint(
+            mace_model=symmetrix_mace_file,
+            use_symmetrix=True,
+            dense_graph=True,
+            device=device,
+            dtype=torch.float64,
+        )
+        for _ in range(2)
+    )
+    z = atomic_numbers.to(device)
+    q = charges_mm.to(device).double()
+    x = xyz_qm.detach().to(device).double().requires_grad_(True)
+    y = xyz_mm.detach().to(device).double()
+
+    expected = torch.autograd.grad(first(z, q, x, y).sum(), x)[0]
+    energy = first(z, q, x, y)
+    # Scaled, since a translation leaves the MACE features unchanged.
+    second(z, q, x * 1.05, y)
+    grad = torch.autograd.grad(energy.sum(), x, retain_graph=True)[0]
+    assert torch.allclose(grad, expected, rtol=1e-8, atol=1e-10)
+
+    first(z, q, x * 1.05, y)
+    with pytest.raises(RuntimeError, match="called again"):
+        torch.autograd.grad(energy.sum(), x)
+
+    # Zero-padded configurations are rejected.
+    z = z.clone()
+    z[-1] = 0
+    with pytest.raises(RuntimeError, match="zero-padded"):
+        first(z, q, x, y)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+@pytest.mark.skipif(not has_emle_mace, reason="emle-mace not installed")
+def test_mace_symmetrix_pickle(
+    symmetrix_mace_file, atomic_numbers, charges_mm, xyz_qm, xyz_mm
+):
+    """
+    Check that a pickled Symmetrix model gives the energies and gradients of
+    the model.
+    """
+    device = torch.device("cuda")
+    model = MACEEMLEJoint(
+        mace_model=symmetrix_mace_file,
+        use_symmetrix=True,
+        dense_graph=True,
+        device=device,
+        dtype=torch.float64,
+    )
+    z = atomic_numbers.to(device)
+    q = charges_mm.to(device).double()
+    x = xyz_qm.detach().to(device).double().requires_grad_(True)
+    y = xyz_mm.detach().to(device).double()
+
+    def step(model):
+        energy = model(z, q, x, y)
+        return energy, torch.autograd.grad(energy.sum(), x)[0]
+
+    expected = step(model)
+    for a, b in zip(step(pickle.loads(pickle.dumps(model))), expected):
+        assert torch.allclose(a, b, rtol=1e-8, atol=1e-10)
 
 
 @pytest.mark.parametrize("method", ["electrostatic", "mechanical", "nonpol"])

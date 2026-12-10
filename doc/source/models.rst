@@ -127,6 +127,26 @@ C++/CUDA operators instead, which are faster and use much less memory (see
 QM atoms to MACE, rather than only those within its cutoff. All of these
 options give the same results as the default models.
 
+``MACEEMLEJoint`` can also evaluate the MACE of an EMLE-MACE model with the
+CUDA kernels of `Symmetrix <https://github.com/wcwitt/symmetrix>`__, with or
+without a CUDA graph: pass ``use_symmetrix=True`` (see :ref:`ref_install` for
+the requirements). The results differ slightly from those of the PyTorch
+model, since the radial functions are interpolated. The configurations of a
+batch must have the same number of QM atoms: zero-padded ones raise an error.
+The kernels are compiled for the shape of the model (its numbers of channels
+and largest L), and a process can use models of one shape only.
+
+Such a model keeps the intermediates of its last evaluation, so the gradients
+must be computed before it is evaluated again (it raises an error otherwise),
+and it can't be used from several threads at once. A CUDA graph is valid for
+the molecule it was captured with: once the model has been evaluated with
+another one, replaying the graph gives NaN, or is undefined if that molecule
+has more atoms.
+A scripted model refers to the file extracted for Symmetrix in the torch hub
+cache, so once saved it can be loaded on the machine it was created on only,
+and after the kernels were loaded by creating a model with
+``use_symmetrix=True``.
+
 CUDA graphs aren't supported for ``DeePMDEMLE``, or for the MACE models when
 more than one MACE model is used for query by committee.
 

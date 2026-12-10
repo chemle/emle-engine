@@ -175,7 +175,8 @@ class EMLEAnalyzer:
                 self.theta = _torch.stack(backend.emle_values["theta"])
 
             a_Thole = backend._mace.a_Thole
-            species_id = emle_base._species_map[self.atomic_numbers]
+            # The elements of the MACE model, not the species of the EMLE one.
+            species_id = backend._z_to_index[self.atomic_numbers]
             k = backend._mace.elements_alpha_v_ratios[species_id]
             # k_alpha is 1 unless the backend uses flexible alpha.
             _ka_list = backend.emle_values.get("k_alpha", [])
