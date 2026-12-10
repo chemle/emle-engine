@@ -416,6 +416,33 @@ class ANI2xEMLE(_torch.nn.Module):
         self._ani2x.aev_computer._aev = _torch.empty(0, device=self._device)
         self._aev_hook = self._ani2x.aev_computer.register_forward_hook(_aev_hook)
 
+        # Map the ANI2x AEVs to the feature layout of the EMLE model. Its AEV
+        # species are given by the zid_map of the EMLE species.
+        aev_computer = self._ani2x.aev_computer
+        elem_idx_map = self._ani2x._species_converter.conv_tensor.tolist()
+        emle_aev_computer = self._emle._emle_base._emle_aev_computer
+        zid_map = emle_aev_computer._zid_map.tolist()
+        species_index = [-1] * emle_aev_computer._num_species
+        species = self._emle._emle_base._species
+        for i, z in enumerate(species):
+            # ANI2x keeps each element in its own AEV block, so it can't
+            # represent a model that puts two species in the same block.
+            for j in range(i):
+                if zid_map[j] == zid_map[i]:
+                    raise ValueError(
+                        f"The EMLE model puts elements {species[j]} and {z} in "
+                        f"the same AEV species ({zid_map[i]}), which ANI2x "
+                        "AEVs can't represent"
+                    )
+            if z < len(elem_idx_map):
+                species_index[zid_map[i]] = elem_idx_map[z]
+        emle_aev_computer.set_external_species(
+            species_index,
+            aev_computer.num_species,
+            aev_computer.radial.num_feats,
+            aev_computer.angular.num_feats,
+        )
+
         if self._capturable:
             self._create_capturable()
 
@@ -593,17 +620,7 @@ class ANI2xEMLE(_torch.nn.Module):
         Casts all model parameters and buffers to float32 precision.
         """
         self._emle = self._emle.float()
-        # Using .float() or .to(torch.float32) is broken for ANI2x models.
-        raw_ani2x = _torchani.models.ANI2x(
-            periodic_table_index=True,
-            model_index=self._model_index,
-        ).to(self._device)
-
-        self._ani2x = _patches.PatchedANI2x(raw_ani2x)
-        self._cuaev = _cuaev_available(self._ani2x.aev_computer)
-        self._ani2x.aev_computer._aev = _torch.empty(0, device=self._device)
-        self._aev_hook = self._ani2x.aev_computer.register_forward_hook(_aev_hook)
-
+        self._ani2x = self._ani2x.float()
         if self._capturable:
             self._create_capturable()
 

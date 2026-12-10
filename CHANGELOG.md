@@ -5,11 +5,21 @@ Changelog
 -----------------------------------------------------------------------------
 
 * Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
+
+[2.3.0](https://github.com/chemle/emle-engine/compare/v2.2.1...v2.3.0) - XXXX
+-----------------------------------------------------------------------------
+
+* Please add an item to this CHANGELOG for any new features or bug fixes when creating a PR.
+<<<<<<< HEAD
 * `MACEEMLEJoint` can evaluate the MACE of an EMLE-MACE model with the CUDA kernels of [Symmetrix](https://github.com/wcwitt/symmetrix): pass `use_symmetrix=True`. On first use the kernels are compiled from the sources of Symmetrix, and the file Symmetrix needs is extracted from the model into the torch hub cache. The sources are downloaded at a fixed commit (for now of the branch `mace-custom-shapes` of https://github.com/kzinovjev/symmetrix, not upstream) unless `SYMMETRIX_SOURCE` points to a copy of them; Symmetrix need not be installed [#134](https://github.com/chemle/emle-engine/pull/134).
 * Fixed the check of TorchANI's cuAEV breaking the CUDA context, so that no model could be created, for EMLE models whose AEVs use fewer than four species [#134](https://github.com/chemle/emle-engine/pull/134).
 * Fixed `MACEEMLEJoint` failing for inputs of a dtype other than the model's, e.g. a double precision model used through Sire without `gpu_resident` [#134](https://github.com/chemle/emle-engine/pull/134).
 * `MACEEMLEJoint` no longer needs an EMLE model file, and `emle_model` must be `None`: the per-element polarisability ratios are those of the elements of the MACE model. Before, they were looked up with the species of the EMLE model, which failed or gave the ratios of other elements unless these were the elements of the MACE model in the same order [#134](https://github.com/chemle/emle-engine/pull/134).
 * `external_params["k_Z"]` of `EMLE.forward` is now the ratio of the species of each atom, of shape `(1, N_QM_ATOMS)`, rather than one ratio for each species of the EMLE model [#134](https://github.com/chemle/emle-engine/pull/134).
+=======
+* Fixed `ANI2xEMLE` giving wrong embedding energies for EMLE models whose AEVs don't use the 7 species of ANI2x, e.g. custom models trained on fewer elements. The ANI2x AEVs are now mapped to the feature layout of the model, and models that ANI2x AEVs can't represent are rejected. Standalone `EMLE` now also uses the `zid_map` of the model when computing AEVs [#136](https://github.com/chemle/emle-engine/pull/136).
+* Fixed `ANI2xEMLE.float()` replacing a user-supplied `ani2x_model` with the default ANI2x model [#138](https://github.com/chemle/emle-engine/pull/138).
+* Fixed `MACEEMLE` and `MACEEMLEJoint` with `dense_graph=True` failing to be captured in a CUDA graph when called with no MM atoms (the in vacuo energy only). The zero static and induced energies were made by copying from the CPU, which CUDA graphs don't allow [#139](https://github.com/chemle/emle-engine/pull/139).
 
 [2.2.1](https://github.com/chemle/emle-engine/compare/v2.2.0...v2.2.1) - Dec 2026
 -----------------------------------------------------------------------------
