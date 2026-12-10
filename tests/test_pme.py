@@ -792,11 +792,13 @@ def test_pme_state(monkeypatch):
     # The capacity is set from the number within the cutoff, as for a large
     # system.
     monkeypatch.setattr(pme_module, "_ALL_MM_ATOMS", 0)
+    shape_keys = ["grid_a", "grid_b", "grid_c", "capacity"]
     model = EMLE(**kwargs)
     model(z, q_mm[:50], xyz_qm, xyz_mm[:50], cell=cell)
     state = model.pme_state()
     assert [state[key] for key in ["grid_a", "grid_b", "grid_c"]] == model._pme._grid
     assert state["capacity"] == model._pme._capacity
+    assert model.pme_shapes() == {key: state[key] for key in shape_keys}
     assert state["max_within"] == count_50
     assert state["grid_too_coarse"] == state["overflow"] == 0
 
@@ -814,6 +816,7 @@ def test_pme_state(monkeypatch):
     model(*inputs, cell=cell)
     state = model.pme_state()
     assert state["capacity"] == math.ceil(1.25 * count)
+    assert model.pme_shapes() == {key: state[key] for key in shape_keys}
     assert state["max_within"] == count and state["overflow"] == 0
 
     # A cell that has grown to need a finer grid is recorded, and the
@@ -882,6 +885,7 @@ def test_pme_reset_scripted():
     loaded = torch.jit.load(buffer)
     assert loaded._pme._capacity == model._pme._capacity > 0
     assert loaded.pme_state() == model.pme_state()
+    assert loaded.pme_shapes() == model.pme_shapes()
     loaded.reset_pme()
     assert loaded._pme._capacity == 0
     assert loaded._pme._grid == [0, 0, 0]
@@ -1137,4 +1141,6 @@ def test_pme_ani2x():
     assert (E - E_sub)[0] == 0.0
     assert torch.allclose((E - E_sub)[1:], E_emle - E_emle_sub, rtol=1e-10, atol=0.0)
     assert model.pme_state() == emle.pme_state()
+    assert model.pme_shapes() == emle.pme_shapes()
     assert ANI2xEMLE(dtype=torch.float64).pme_state() == {}
+    assert ANI2xEMLE(dtype=torch.float64).pme_shapes() == {}

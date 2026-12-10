@@ -746,6 +746,27 @@ class PMEElectrostatics(_torch.nn.Module):
         self.grid_too_coarse.zero_()
 
     @_torch.jit.export
+    def shapes(self) -> Dict[str, int]:
+        """
+        The shapes that a CUDA graph captures, without a host sync, so that a
+        caller can check before every replay whether a captured graph is
+        stale (see state).
+
+        Returns
+        -------
+
+        shapes: Dict[str, int]
+            "grid_a", "grid_b" and "grid_c": the grid size along each cell
+            vector. "capacity": the number of MM atoms in the near part.
+        """
+        return {
+            "grid_a": self._grid[0],
+            "grid_b": self._grid[1],
+            "grid_c": self._grid[2],
+            "capacity": self._capacity,
+        }
+
+    @_torch.jit.export
     def state(self) -> Dict[str, int]:
         """
         The shapes that a CUDA graph captures, and how close they are to

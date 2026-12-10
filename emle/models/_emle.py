@@ -51,6 +51,14 @@ class _PMEWrapper:
         return self._emle.pme_state()
 
     @_torch.jit.export
+    def pme_shapes(self) -> Dict[str, int]:
+        """
+        The PME shapes that a CUDA graph captures, without a host sync (see
+        EMLE.pme_shapes).
+        """
+        return self._emle.pme_shapes()
+
+    @_torch.jit.export
     def reset_pme(self, capacity: int = 0):
         """
         Forget the PME grid and the number of MM atoms in the real-space sum,
@@ -549,6 +557,26 @@ class EMLE(_torch.nn.Module):
             return self._pme.state()
         state: Dict[str, int] = {}
         return state
+
+    @_torch.jit.export
+    def pme_shapes(self) -> Dict[str, int]:
+        """
+        The PME shapes that a CUDA graph captures, empty without PME (see
+        emle.models._pme.PMEElectrostatics.shapes). Unlike pme_state, this
+        needs no host sync, so it can be read before every replay to check
+        whether a captured graph is stale.
+
+        Returns
+        -------
+
+        shapes: Dict[str, int]
+            "grid_a", "grid_b", "grid_c" and "capacity".
+        """
+        if self._use_pme:
+            assert self._pme is not None
+            return self._pme.shapes()
+        shapes: Dict[str, int] = {}
+        return shapes
 
     @_torch.jit.export
     def reset_pme(self, capacity: int = 0):
