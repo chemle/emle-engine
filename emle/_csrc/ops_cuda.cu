@@ -17,9 +17,14 @@ namespace {
 
 // ---- QM/MM electrostatics ----
 
+// Threads per block, a power of two for block_reduce.
+constexpr int THREADS = 256;
+static_assert((THREADS & (THREADS - 1)) == 0, "THREADS must be a power of two");
+
+// Sum each of the NV values of v over the threads of the block, using the
+// shared memory sh (NV * blockDim.x values). Every thread gets the sums.
 template <typename T, int NV>
 __device__ void block_reduce(T (&v)[NV], T* sh) {
-  // sh: blockDim.x * NV
   const int t = threadIdx.x;
   for (int k = 0; k < NV; ++k) sh[k * blockDim.x + t] = v[k];
   __syncthreads();
@@ -31,12 +36,12 @@ __device__ void block_reduce(T (&v)[NV], T* sh) {
   for (int k = 0; k < NV; ++k) v[k] = sh[k * blockDim.x];
 }
 
-// One block per (b, n).
+// One block per (b, n), reducing over m.
 template <typename T>
-__global__ void fwd_kernel(const T* __restrict__ xq, const T* __restrict__ xm, const T* __restrict__ q,
-                           const T* __restrict__ s, const T* __restrict__ qc, const T* __restrict__ qv,
-                           const bool* __restrict__ mask, int N, int M,
-                           T* __restrict__ e_rows, T* __restrict__ fields, T* __restrict__ F0) {
+__global__ void electrostatics_kernel(const T* __restrict__ xq, const T* __restrict__ xm, const T* __restrict__ q,
+                                      const T* __restrict__ s, const T* __restrict__ qc, const T* __restrict__ qv,
+                                      const bool* __restrict__ mask, int N, int M, T* __restrict__ e_rows,
+                                      T* __restrict__ fields, T* __restrict__ F0) {
   extern __shared__ unsigned char smem[];
   T* sh = reinterpret_cast<T*>(smem);
   const int bn = blockIdx.x, b = bn / N;
@@ -62,10 +67,12 @@ __global__ void fwd_kernel(const T* __restrict__ xq, const T* __restrict__ xm, c
 
 // Per-QM-atom gradients: one block per (b, n), reduce over m.
 template <typename T>
-__global__ void bwd_qm_kernel(const T* __restrict__ xq, const T* __restrict__ xm, const T* __restrict__ q,
-                              const T* __restrict__ s, const T* __restrict__ qc, const T* __restrict__ qv,
-                              const bool* __restrict__ mask, const T* __restrict__ gE, const T* __restrict__ gF,
-                              const T* __restrict__ gF0, int N, int M, T* g_xq, T* g_s, T* g_qc, T* g_qv) {
+__global__ void electrostatics_backward_qm_kernel(const T* __restrict__ xq, const T* __restrict__ xm,
+                                                  const T* __restrict__ q, const T* __restrict__ s,
+                                                  const T* __restrict__ qc, const T* __restrict__ qv,
+                                                  const bool* __restrict__ mask, const T* __restrict__ gE,
+                                                  const T* __restrict__ gF, const T* __restrict__ gF0, int N,
+                                                  int M, T* g_xq, T* g_s, T* g_qc, T* g_qv) {
   extern __shared__ unsigned char smem[];
   T* sh = reinterpret_cast<T*>(smem);
   const int bn = blockIdx.x, b = bn / N;
@@ -93,10 +100,12 @@ __global__ void bwd_qm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
 
 // Per-MM-atom gradients: one thread per (b, m), loop over n.
 template <typename T>
-__global__ void bwd_mm_kernel(const T* __restrict__ xq, const T* __restrict__ xm, const T* __restrict__ q,
-                              const T* __restrict__ s, const T* __restrict__ qc, const T* __restrict__ qv,
-                              const bool* __restrict__ mask, const T* __restrict__ gE, const T* __restrict__ gF,
-                              const T* __restrict__ gF0, int B, int N, int M, T* g_xm, T* g_q) {
+__global__ void electrostatics_backward_mm_kernel(const T* __restrict__ xq, const T* __restrict__ xm,
+                                                  const T* __restrict__ q, const T* __restrict__ s,
+                                                  const T* __restrict__ qc, const T* __restrict__ qv,
+                                                  const bool* __restrict__ mask, const T* __restrict__ gE,
+                                                  const T* __restrict__ gF, const T* __restrict__ gF0, int B, int N,
+                                                  int M, T* g_xm, T* g_q) {
   const int bm = blockIdx.x * blockDim.x + threadIdx.x;
   if (bm >= B * M) return;
   const int b = bm / M;
@@ -116,20 +125,12 @@ __global__ void bwd_mm_kernel(const T* __restrict__ xq, const T* __restrict__ xm
   g_q[bm] = a[3];
 }
 
-static const int THREADS = 256;
-
-std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
-                                         const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in) {
-  torch::Tensor xq = xq_in;
-  torch::Tensor xm = xm_in;
-  torch::Tensor q = q_in;
-  torch::Tensor s = s_in;
-  torch::Tensor qc = qc_in;
-  torch::Tensor qv = qv_in;
-  torch::Tensor mask = mask_in;
-  const c10::cuda::CUDAGuard guard(xq.device());
-  xq = xq.contiguous(); xm = xm.contiguous(); q = q.contiguous(); s = s.contiguous();
-  qc = qc.contiguous(); qv = qv.contiguous(); mask = mask.contiguous();
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_cuda(
+    const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
+    const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in) {
+  const c10::cuda::CUDAGuard guard(xq_in.device());
+  auto xq = xq_in.contiguous(), xm = xm_in.contiguous(), q = q_in.contiguous(), s = s_in.contiguous();
+  auto qc = qc_in.contiguous(), qv = qv_in.contiguous(), mask = mask_in.contiguous();
   const int B = xq.size(0), N = xq.size(1), M = xm.size(1);
   auto e_rows = torch::empty({B, N}, xq.options());
   auto fields = torch::empty_like(xq), F0 = torch::empty_like(xq);
@@ -137,7 +138,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_cuda(cons
   // An empty grid is an invalid launch, and there is nothing to compute.
   if (B * N > 0) {
     AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "electrostatics_cuda", [&] {
-      fwd_kernel<scalar_t><<<B * N, THREADS, THREADS * 7 * sizeof(scalar_t), stream>>>(
+      electrostatics_kernel<scalar_t><<<B * N, THREADS, THREADS * 7 * sizeof(scalar_t), stream>>>(
           xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
           qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), N, M,
           e_rows.data_ptr<scalar_t>(), fields.data_ptr<scalar_t>(), F0.data_ptr<scalar_t>());
@@ -147,23 +148,15 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_cuda(cons
   return {e_rows.sum(1), fields, F0};
 }
 
-std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor> electrostatics_backward_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in, const torch::Tensor& s_in,
-                                          const torch::Tensor& qc_in, const torch::Tensor& qv_in, const torch::Tensor& mask_in,
-                                          const torch::Tensor& gE_in, const torch::Tensor& gF_in, const torch::Tensor& gF0_in) {
-  torch::Tensor xq = xq_in;
-  torch::Tensor xm = xm_in;
-  torch::Tensor q = q_in;
-  torch::Tensor s = s_in;
-  torch::Tensor qc = qc_in;
-  torch::Tensor qv = qv_in;
-  torch::Tensor mask = mask_in;
-  torch::Tensor gE = gE_in;
-  torch::Tensor gF = gF_in;
-  torch::Tensor gF0 = gF0_in;
-  const c10::cuda::CUDAGuard guard(xq.device());
-  xq = xq.contiguous(); xm = xm.contiguous(); q = q.contiguous(); s = s.contiguous();
-  qc = qc.contiguous(); qv = qv.contiguous(); mask = mask.contiguous();
-  gE = gE.contiguous(); gF = gF.contiguous(); gF0 = gF0.contiguous();
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
+electrostatics_backward_cuda(const torch::Tensor& xq_in, const torch::Tensor& xm_in, const torch::Tensor& q_in,
+                             const torch::Tensor& s_in, const torch::Tensor& qc_in, const torch::Tensor& qv_in,
+                             const torch::Tensor& mask_in, const torch::Tensor& gE_in, const torch::Tensor& gF_in,
+                             const torch::Tensor& gF0_in) {
+  const c10::cuda::CUDAGuard guard(xq_in.device());
+  auto xq = xq_in.contiguous(), xm = xm_in.contiguous(), q = q_in.contiguous(), s = s_in.contiguous();
+  auto qc = qc_in.contiguous(), qv = qv_in.contiguous(), mask = mask_in.contiguous();
+  auto gE = gE_in.contiguous(), gF = gF_in.contiguous(), gF0 = gF0_in.contiguous();
   const int B = xq.size(0), N = xq.size(1), M = xm.size(1);
   auto g_xq = torch::empty_like(xq), g_xm = torch::empty_like(xm), g_q = torch::empty_like(q);
   auto g_s = torch::empty_like(s), g_qc = torch::empty_like(qc), g_qv = torch::empty_like(qv);
@@ -171,7 +164,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   // Each kernel is skipped when its grid, and so its outputs, would be empty.
   AT_DISPATCH_FLOATING_TYPES(xq.scalar_type(), "electrostatics_backward_cuda", [&] {
     if (B * N > 0) {
-      bwd_qm_kernel<scalar_t><<<B * N, THREADS, THREADS * 6 * sizeof(scalar_t), stream>>>(
+      electrostatics_backward_qm_kernel<scalar_t><<<B * N, THREADS, THREADS * 6 * sizeof(scalar_t), stream>>>(
           xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
           qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), gE.data_ptr<scalar_t>(),
           gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), N, M, g_xq.data_ptr<scalar_t>(),
@@ -180,7 +173,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
     }
     if (B * M > 0) {
       const int blocks = (B * M + THREADS - 1) / THREADS;
-      bwd_mm_kernel<scalar_t><<<blocks, THREADS, 0, stream>>>(
+      electrostatics_backward_mm_kernel<scalar_t><<<blocks, THREADS, 0, stream>>>(
           xq.data_ptr<scalar_t>(), xm.data_ptr<scalar_t>(), q.data_ptr<scalar_t>(), s.data_ptr<scalar_t>(),
           qc.data_ptr<scalar_t>(), qv.data_ptr<scalar_t>(), mask.data_ptr<bool>(), gE.data_ptr<scalar_t>(),
           gF.data_ptr<scalar_t>(), gF0.data_ptr<scalar_t>(), B, N, M, g_xm.data_ptr<scalar_t>(),
@@ -404,13 +397,11 @@ static size_t aev_smem(const Params& p, const torch::Tensor& xyz) {
   return bytes;
 }
 
-torch::Tensor aev_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz_in, c10::ArrayRef<double> shf_r, c10::ArrayRef<double> shf_a,
-                          c10::ArrayRef<double> shf_z, double eta_r, double rc_r, double eta_a, double zeta, double rc_a,
-                          int64_t num_species) {
-  torch::Tensor species = species_in;
-  torch::Tensor xyz = xyz_in;
-  const c10::cuda::CUDAGuard guard(xyz.device());
-  species = species.to(torch::kInt).contiguous(); xyz = xyz.contiguous();
+torch::Tensor aev_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz_in, c10::ArrayRef<double> shf_r,
+                       c10::ArrayRef<double> shf_a, c10::ArrayRef<double> shf_z, double eta_r, double rc_r,
+                       double eta_a, double zeta, double rc_a, int64_t num_species) {
+  const c10::cuda::CUDAGuard guard(xyz_in.device());
+  auto species = species_in.to(torch::kInt).contiguous(), xyz = xyz_in.contiguous();
   const int B = xyz.size(0), N = xyz.size(1);
   Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
   const size_t smem = aev_smem(p, xyz);
@@ -424,14 +415,12 @@ torch::Tensor aev_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz
   return out;
 }
 
-torch::Tensor aev_backward_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz_in, const torch::Tensor& grad_in, c10::ArrayRef<double> shf_r,
-                           c10::ArrayRef<double> shf_a, c10::ArrayRef<double> shf_z, double eta_r, double rc_r, double eta_a,
-                           double zeta, double rc_a, int64_t num_species) {
-  torch::Tensor species = species_in;
-  torch::Tensor xyz = xyz_in;
-  torch::Tensor grad = grad_in;
-  const c10::cuda::CUDAGuard guard(xyz.device());
-  species = species.to(torch::kInt).contiguous(); xyz = xyz.contiguous(); grad = grad.contiguous();
+torch::Tensor aev_backward_cuda(const torch::Tensor& species_in, const torch::Tensor& xyz_in,
+                                const torch::Tensor& grad_in, c10::ArrayRef<double> shf_r, c10::ArrayRef<double> shf_a,
+                                c10::ArrayRef<double> shf_z, double eta_r, double rc_r, double eta_a, double zeta,
+                                double rc_a, int64_t num_species) {
+  const c10::cuda::CUDAGuard guard(xyz_in.device());
+  auto species = species_in.to(torch::kInt).contiguous(), xyz = xyz_in.contiguous(), grad = grad_in.contiguous();
   const int B = xyz.size(0), N = xyz.size(1);
   auto gx = torch::zeros_like(xyz);
   Params p = make_params(shf_r, shf_a, shf_z, eta_r, rc_r, eta_a, zeta, rc_a, num_species);
